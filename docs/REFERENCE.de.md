@@ -1,22 +1,22 @@
 # Jerry – ausführliche Referenz
 
-> Diese Referenz beschreibt die Funktionen der ursprünglichen Tomcat-8.5-Ausgabe. Für aktuelle Plattformen, Paketnamen, Sprachunterstützung und Versionen gilt die [aktuelle README](../README.md).
+> Diese Referenz beschreibt die Funktionen der ursprünglichen Tomcat-8.5-Ausgabe. Die [Betriebsanleitung für 2.4](BETRIEB-2.4.md) erklärt Zeitachse, Diagnose und Upgrade-Vergleich. Für aktuelle Plattformen, Paketnamen, Sprachunterstützung und Versionen gilt die [aktuelle README](../README.md).
 
 Eigenständige Verwaltungs- und Monitoringanwendung für **Java 8 und Apache Tomcat 8.5**, ausgeliefert als `jerry.war`. PSI Probe dient ausschließlich als Funktionsreferenz. Es wird kein Probe-Quellcode, keine Probe-Bibliothek und keine Probe-Oberfläche eingebunden.
 
 ## Installation
 
 1. `dist/jerry.war` nach `$CATALINA_BASE/webapps/jerry.war` kopieren.
-2. Einem Tomcat-Benutzer die Rolle `jerry-admin` zuweisen. Beispiel: [docs/tomcat-users.example.xml](docs/tomcat-users.example.xml). **Es gibt kein eingebautes Benutzerkonto und kein Standardpasswort.** Ein vorhandener Realm (etwa LDAP) kann dieselben Rollen liefern.
+2. Einem Tomcat-Benutzer die Rolle `jerry-admin` zuweisen. Beispiel: [docs/tomcat-users.example.xml](tomcat-users.example.xml). **Es gibt kein eingebautes Benutzerkonto und kein Standardpasswort.** Ein vorhandener Realm (etwa LDAP) kann dieselben Rollen liefern.
 3. Tomcat starten und `http(s)://SERVER:PORT/jerry/` öffnen. Die Anmeldung erfolgt über den Tomcat-Realm.
 
-Die WAR enthält `META-INF/context.xml` mit `privileged="true"`. Falls für Jerry bereits eine externe Context-Datei besteht oder die automatische Context-Konfiguration abgeschaltet ist, [docs/jerry.xml](docs/jerry.xml) als `$CATALINA_BASE/conf/Catalina/localhost/jerry.xml` verwenden. Der Tomcat-Benutzer braucht Schreibrechte auf das Jerry-Datenverzeichnis und Leserechte auf die freigegebenen Logs.
+Die WAR enthält `META-INF/context.xml` mit `privileged="true"`. Falls für Jerry bereits eine externe Context-Datei besteht oder die automatische Context-Konfiguration abgeschaltet ist, [docs/jerry.xml](jerry.xml) als `$CATALINA_BASE/conf/Catalina/localhost/jerry.xml` verwenden. Der Tomcat-Benutzer braucht Schreibrechte auf das Jerry-Datenverzeichnis und Leserechte auf die freigegebenen Logs.
 
 Für HTTPS-Terminierung am Reverse Proxy müssen `scheme`, `secure`, `proxyName`/`proxyPort` beziehungsweise die vorhandene `RemoteIpValve` so konfiguriert sein, dass Tomcat die ursprüngliche Verbindung korrekt erkennt.
 
 Die technische Startprüfung erfolgte auf **Temurin 8u504 und Tomcat 8.5.100 unter Windows**. Weitere Tomcat-8.5-Patchstände und die konkreten JDBC-, Logger- und Clusteranbieter gehören zum Anwendungstest in der Zielumgebung. Tomcat 8.5 ist eine vom Benutzer vorgegebene Legacy-Zielplattform.
 
-Eine separat startbare lokale Instanz mit Beispielanwendung, JNDI-Pool, H2-Testdaten und Archivlogs ist in [docs/TESTUMGEBUNG.md](docs/TESTUMGEBUNG.md) beschrieben. Sie ist unter `http://127.0.0.1:16850/jerry/` erreichbar, solange sie gestartet ist; die Testskripte liegen unter `scripts/testenv/`.
+Eine separat startbare lokale Instanz mit Beispielanwendung, JNDI-Pool, H2-Testdaten und Archivlogs ist in [docs/TESTUMGEBUNG.md](TESTUMGEBUNG.md) beschrieben. Sie ist unter `http://127.0.0.1:16850/jerry/` erreichbar, solange sie gestartet ist; die Testskripte liegen unter `scripts/testenv/`.
 
 ## Oberfläche und Funktionen
 
@@ -33,7 +33,7 @@ Eine separat startbare lokale Instanz mit Beispielanwendung, JNDI-Pool, H2-Testd
 - Threads, Deadlocks, Stacktraces, Cluster, Zertifikate, Systemeigenschaften und Quick Check.
 - Helles und dunkles, neutrales Design mit lokal eingebundener Onest-Schrift, Tastaturbedienung, responsiven Ansichten und rollenabhängigen Aktionen.
 
-Die Zuordnung zum Plan und zur Probe-Referenz steht in [docs/FUNKTIONSMATRIX.md](docs/FUNKTIONSMATRIX.md).
+Die Zuordnung zum Plan und zur Probe-Referenz steht in [docs/FUNKTIONSMATRIX.md](FUNKTIONSMATRIX.md).
 
 ## Rollen
 
@@ -49,7 +49,7 @@ Rollen können kombiniert werden. Der Lesemodus allein vertraut nicht auf `Conne
 
 ## Konfiguration
 
-Jerry liest beim Start die optionale UTF-8-Datei `$CATALINA_BASE/conf/jerry.properties`. Eine vollständige Vorlage mit allen Grenzen steht in [docs/jerry.properties.example](docs/jerry.properties.example).
+Jerry liest beim Start die optionale UTF-8-Datei `$CATALINA_BASE/conf/jerry.properties`. Eine vollständige Vorlage mit allen Grenzen steht in [docs/jerry.properties.example](jerry.properties.example).
 
 - Andere Konfigurationsdatei: `-Djerry.config=/absoluter/pfad/jerry.properties`.
 - Einzelwerte übersteuern: `-Djerry.data.dir=/absoluter/pfad`.
@@ -68,7 +68,7 @@ Commit, Rollback, Savepoints, Isolation und Autocommit werden über die Werkzeug
 
 DDL, Prozeduren und Datenbankfunktionen können abhängig vom Datenbanksystem implizit committen. Ausgeschaltetes Autocommit garantiert deshalb keine allgemeine Rückrollbarkeit jedes beliebigen SQL-Skripts. Verbindungen werden nach Sitzungsablauf, Logout und beim expliziten Schließen zurückgerollt und freigegeben; aktive Transaktionen überleben keinen Serverneustart. Standard: fünf Minuten Inaktivität, maximal 15 Minuten offene Transaktion. Das reine Anzeigen eines Tabs verlängert die Frist nicht.
 
-Unterstützte Skriptgrenzen: Semikolons außerhalb von Literalen/Kommentaren, PostgreSQL-Dollar- und E-Quoting, Oracle-PL/SQL mit `/` auf eigener Zeile, SQL-Server-Prozedurbatches mit `GO`, MySQL/MariaDB mit `DELIMITER`. `GO n`, SQL*Plus-/psql-Metabefehle und XA-verteilte Transaktionen sind kein Bestandteil des Editors. Datenbankdialekte werden durch den JDBC-Produktnamen gewählt. In Oracle und SQL Server führt Strg+Enter ohne Auswahl den ganzen Editor aus; eine Auswahl grenzt die Ausführung ein.
+Unterstützte Skriptgrenzen: Semikolons außerhalb von Literalen/Kommentaren, PostgreSQL-Dollar- und E-Quoting, Oracle-PL/SQL mit `/` auf eigener Zeile, SQL-Server-Prozedurbatches mit `GO`, MySQL/MariaDB mit `DELIMITER`. `GO n`, SQL*Plus-/psql-Metabefehle und XA-verteilte Transaktionen sind kein Bestandteil des Editors. Datenbankdialekte werden durch den JDBC-Produktnamen gewählt. Strg+Enter führt die einzelne Anweisung am Cursor oder eine einzelne markierte Anweisung aus. Bei unklaren Grenzen genau eine Anweisung markieren. Strg+Umschalt+Enter startet das ganze Skript.
 
 Ergebnisse liegen in begrenzten UTF-8-Dateien mit einem sparsamen Positionsindex, nicht komplett in der HTTP-Sitzung. Die Oberfläche zeigt seitenweise Ergebnisse; der CSV-Export liest dieselben gespeicherten Zeilen und führt kein SELECT erneut aus. Grenzen und gekürzte Zellwerte werden angezeigt. Ein neuer Auftrag im selben Tab ersetzt die bisherigen Ergebnisdateien. CSV bietet Trennzeichen, Encoding, BOM, Kopfzeilen, NULL-Darstellung, optionalen Formelschutz und Datumsformate. Nicht erkannte herstellerspezifische Datumsdarstellungen bleiben unverändert.
 
@@ -88,12 +88,13 @@ Logger-Level werden für JUL sowie vorhandene Logback-/Log4j-Implementierungen �
 
 ## Build
 
-Voraussetzungen: JDK 8, Maven 3.9.x, Node.js 22 oder neuer für den Frontend-Build. Im laufenden Tomcat wird Node.js nicht benötigt.
+Für alle fünf WARs werden JDK 8, JDK 17, Maven 3.9.x und Node.js ab Version 22 benötigt. Im laufenden Tomcat wird Node.js nicht benötigt.
 
 Windows:
 
 ```powershell
 $env:JAVA_HOME = 'C:/Pfad/zum/jdk8'
+$env:JAVA17_HOME = 'C:/Pfad/zum/jdk17'
 ./build.ps1
 ```
 
@@ -101,10 +102,11 @@ Linux/macOS:
 
 ```sh
 export JAVA_HOME=/pfad/zum/jdk8
-./build.sh
+export JAVA17_HOME=/pfad/zum/jdk17
+sh build.sh
 ```
 
-Manuell:
+Für den Java-8-Build allein genügen diese Schritte.
 
 ```sh
 cd frontend
@@ -124,12 +126,14 @@ Die automatisierten Kernprüfungen decken Transaktionen, Besitzprüfung, Wiederh
 | --- | --- |
 | `jerry-core` | SQL, Logs, Metriken, Konfiguration, Audit und persönlicher Speicher |
 | `jerry-tomcat85` | Catalina-Adapter, Request-Valve, Deployment und Ressourcenzugriff |
+| `jerry-tomcat11` | Nativer Build mit Java 17 und Servlet 6.1 |
+| `jerry-instrumentation` | Optionaler Adapter für HTTP, JMS und JDBC |
 | `jerry-web` | Servlet-API, Authentifizierungsgrenzen, CSRF, Berechtigungen und Live-Ereignisse |
 | `frontend` | React/TypeScript, CodeMirror, Tabellen, Diagramme und Oberflächenkomponenten |
 
 Konfiguration und Benutzerdaten liegen außerhalb der WAR. Auditereignisse enthalten Benutzer, Aktion, Ziel und Ergebnis; SQL wird darin nur durch SHA-256-Fingerabdrücke referenziert. Persönliche SQL-Historie und explizit gespeicherte Skripte enthalten hingegen den eingegebenen SQL-Text und können in der Oberfläche gelöscht werden. Zur Sicherung reicht das konfigurierte Datenverzeichnis zusammen mit der externen Konfiguration. Ergebnisdateien sind temporär und werden bei einem Neustart verworfen.
 
-Abhängigkeiten und Lizenzen: [NOTICE.md](NOTICE.md); das Release enthält zusätzlich die erzeugten Abhängigkeits- und Lizenzdateien. Die Referenzdateien in einem eventuell vorhandenen lokalen `.reference`-Verzeichnis sind weder Build-Eingabe noch Teil der Auslieferung.
+Abhängigkeiten und Lizenzen: [NOTICE.md](../NOTICE.md); das Release enthält zusätzlich die erzeugten Abhängigkeits- und Lizenzdateien. Die Referenzdateien in einem eventuell vorhandenen lokalen `.reference`-Verzeichnis sind weder Build-Eingabe noch Teil der Auslieferung.
 
 ## Betriebsarten pro Anwendung
 
@@ -141,7 +145,7 @@ Unter **Anwendungen → Anwendung → Monitoring** kann ein Administrator die Er
 | Erweitert | HTTP-Laufzeiten je Methode/Servlet, Fehler, Histogramm-Obergrenzen P95/P99; lokale Quartz-Jobs, Fehler und Misfires; vorhandene Spring-Kontexte, JMS-Listener, TaskExecutoren und Hibernate-Statistik | Explizit pro Anwendung; Freischaltung bleibt nach Neustart erhalten |
 | Diagnose | Erweitert plus begrenzte HTTP-Einzelmessungen: 1 % erfolgreicher Requests und Fehler bevorzugt | 10–900 Sekunden, danach automatisch vorherige Basis/Erweitert-Einstellung; manueller Abbruch möglich |
 
-Diagnosen verwenden eine monotone Uhr. Browser-Polling verlängert sie nicht; nach einem Neustart werden sie nicht fortgesetzt. Maximal zwei Anwendungen dürfen gleichzeitig in Diagnose sein. Ein expliziter Betriebsartwechsel startet ein neues Messfenster; bestehende Tomcat-/JVM-Zähler bleiben erhalten. Automatisches Diagnoseende erhält die aggregierten Zähler, sofern Erweitert die vorherige Betriebsart war. Einstellungen liegen in `data.dir/monitoring-profiles.json`; dort stehen nur die dauerhaft erweiterten Anwendungs-IDs.
+Diagnosen verwenden eine monotone Uhr. Browser-Polling verlängert sie nicht; nach einem Neustart werden sie nicht fortgesetzt. Maximal zwei Anwendungen dürfen gleichzeitig in Diagnose sein. Ein expliziter Betriebsartwechsel startet ein neues Messfenster; bestehende Tomcat-/JVM-Zähler bleiben erhalten. Automatisches Diagnoseende erhält die aggregierten Zähler, sofern Erweitert die vorherige Betriebsart war. Erweitertes Monitoring und die optionale Freigabe der automatischen Diagnose bleiben im Datenverzeichnis erhalten.
 
 Die zusätzliche Erfassung schreibt im Request-/Quartz-Pfad weder Dateien noch Datenbankdaten und führt keine Netzwerkaufrufe aus. Grenzen standardmäßig: 64 Operationsgruppen, 100 HTTP-Ereignisse und 100 Quartz-Ereignisse je Anwendung, eine gemeinsame Warteschlange mit 256 Ereignissen. Bei Überfüllung werden Details verworfen oder durch neuere ersetzt und der Verlust angezeigt; die Anwendung wartet nicht auf einen freien Detailpuffer. Es werden keine Request-URLs, Parameter, Header, Bodies, SQL-Texte oder JMS-Payloads gespeichert. Globale Live-Messwerte werden gemeinsam gesammelt; Komponenten-Snapshots werden unabhängig von der Browseranzahl alle zehn Sekunden gelesen.
 
@@ -149,6 +153,6 @@ Komponentenscans verwenden zwei isolierte Daemon-Worker, höchstens 16 wartende 
 
 Die Reflexionsadapter erkennen Spring-WebApplicationContexts und unterstützte initialisierte Singletons. Sie erzeugen keine Lazy Beans und aktivieren keine Hibernate-Statistik. Quartz-Historie beginnt erst mit der Listener-Anmeldung; Ausführungen/Misfires betreffen diesen JVM-Knoten, keine globale Clusterhistorie. Listener werden bei Basis, Reload/Undeployment und Jerry-Shutdown entfernt; eine nicht unterstützte Registrierung wird im Snapshot als `listenersAttached=false` gemeldet.
 
-Unter **Anwendungen → Anwendung → JMX** können Administratoren zugeordnete lokale MBeans und einfache Attribute ausdrücklich lesen. Hibernate erkennt auch Spring-Hibernate- und Spring-JPA-FactoryBeans. Die Connector-Ansicht enthält Up-/Download-Kurven und Transfermengen je Connector; der SQL-Browser wählt das aktuelle Verbindungsschema automatisch vor. Einrichtung, Beispiele und Grenzen: [Monitoring-Anbindung](docs/MONITORING-ANBINDUNG.md).
+Unter **Anwendungen → Anwendung → JMX** können Administratoren zugeordnete lokale MBeans und einfache Attribute ausdrücklich lesen. Hibernate erkennt auch Spring-Hibernate- und Spring-JPA-FactoryBeans. Die Connector-Ansicht enthält Up-/Download-Kurven und Transfermengen je Connector; der SQL-Browser wählt das aktuelle Verbindungsschema automatisch vor. Einrichtung, Beispiele und Grenzen: [Monitoring-Anbindung](MONITORING-ANBINDUNG.md).
 
-JMS zeigt lokale Spring-Listenerzustände und Consumerzahlen, **keine Broker-Queue-Tiefe**. Jerry startet keinen ActiveMQ-Broker und öffnet keine eigene JMS-Verbindung. Laufzeiten einzelner JMS-Send-/Receive-Aufrufe, SQL-Aufrufe und ausgehender SOAP-/REST-Aufrufe benötigen zusätzliche Instrumentierung innerhalb der Anwendung; diese Adapter sind nicht Bestandteil dieser Betriebsarten. Eingehende Webservices werden wie andere HTTP-Servlets gezählt. Nicht erkannte Komponenten erscheinen als nicht verfügbar. Ein produktiver Overhead-Prozentsatz muss mit der konkreten Anwendung gemessen werden; der Test enthält einen funktionalen Parallelrequest-Test in allen Betriebsarten, keinen belastbaren Produktionsbenchmark.
+JMS zeigt lokale Spring-Listenerzustände und Consumerzahlen, **keine Broker-Queue-Tiefe**. Jerry startet keinen ActiveMQ-Broker und öffnet keine eigene JMS-Verbindung. Laufzeiten einzelner JMS-Send-/Receive-Aufrufe, SQL-Aufrufe und ausgehender SOAP-/REST-Aufrufe benötigen zusätzliche Instrumentierung innerhalb der Anwendung. Die [optionalen Adapter](instrumentation.md) ergänzen die Betriebsarten Erweitert und Diagnose. Eingehende Webservices werden wie andere HTTP-Servlets gezählt. Nicht erkannte Komponenten erscheinen als nicht verfügbar. Ein produktiver Overhead-Prozentsatz muss mit der konkreten Anwendung gemessen werden; der Test enthält einen funktionalen Parallelrequest-Test in allen Betriebsarten, keinen belastbaren Produktionsbenchmark.
