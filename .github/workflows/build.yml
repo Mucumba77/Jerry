@@ -2,11 +2,11 @@ name: Jerry WAR
 on:
   push:
     branches: [main]
-    tags: ['v*']
+  workflow_call:
   pull_request:
   workflow_dispatch:
 concurrency:
-  group: ${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  group: build-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 permissions:
   contents: read
@@ -36,7 +36,7 @@ jobs:
           sh build.sh
         env:
           JAVA8_HOME: ${{ steps.java8.outputs.path }}
-      - run: node --test scripts/testenv/history-charts.test.mjs scripts/testenv/connector-traffic.test.mjs scripts/testenv/i18n.test.mjs scripts/testenv/sql-completion.test.mjs
+      - run: node --test scripts/testenv/*.test.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: jerry-distributions

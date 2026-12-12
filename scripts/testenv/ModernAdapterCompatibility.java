@@ -83,7 +83,10 @@ public final class ModernAdapterCompatibility {
                 ConnectionFactory.class,
                 (p, method, a) -> method.getName().equals("createContext") ? jms : null);
     JMSContext monitored = JerryMonitor.connectionFactory(context, factory).createContext();
-    monitored.createProducer().send(null, "private fixture message");
+    JMSProducer fluent = monitored.createProducer();
+    if (!monitored.equals(monitored) || !fluent.equals(fluent) || fluent.setPriority(3) != fluent)
+      throw new AssertionError("JMS identity or fluent API");
+    fluent.send(null, "private fixture message");
     monitored.createConsumer(null).receiveNoWait();
     if (!events.contains("HTTP_OUTBOUND:503")
         || !events.contains("JMS_SEND:200")

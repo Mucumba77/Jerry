@@ -28,7 +28,7 @@ public final class JerryMonitor {
       this.complete = complete;
     }
 
-    public void finish(int status) {
+    public synchronized void finish(int status) {
       if (finished) return;
       finished = true;
       if (ticket != null && complete != null)
@@ -57,6 +57,8 @@ public final class JerryMonitor {
       Object value = context == null ? null : context.getAttribute(BRIDGE_ATTRIBUTE);
       if (!(value instanceof Map)) return new Scope(null, null);
       Map<?, ?> bridge = (Map<?, ?>) value;
+      if (("SQL_WAIT".equals(category) || "SQL_HOLD".equals(category))
+          && !Boolean.TRUE.equals(bridge.get("jdbcTiming"))) return new Scope(null, null);
       Object start = bridge.get("begin"), end = bridge.get("complete");
       if (!(start instanceof BiFunction) || !(end instanceof BiConsumer))
         return new Scope(null, null);
@@ -77,20 +79,41 @@ public final class JerryMonitor {
             JerryMonitor.class.getClassLoader(),
             new Class<?>[] {DataSource.class},
             (proxy, method, args) -> {
-              Object result = invoke(source, method, args);
-              if (result instanceof Connection && method.getName().equals("getConnection"))
-                return connection(context, (Connection) result);
-              return result;
+              if (method.getDeclaringClass() == Object.class) return identity(proxy, method, args);
+              if (!method.getName().equals("getConnection")) return invoke(source, method, args);
+              Scope wait = begin(context, "SQL_WAIT", "JDBC");
+              try {
+                Object result = invoke(source, method, args);
+                wait.close();
+                return result instanceof Connection
+                    ? connection(context, (Connection) result)
+                    : result;
+              } catch (Throwable failure) {
+                wait.failed();
+                throw failure;
+              }
             });
   }
 
   private static Connection connection(ServletContext context, Connection target) {
+    Scope hold = begin(context, "SQL_HOLD", "JDBC");
     final Object[] reference = new Object[1];
     reference[0] =
         Proxy.newProxyInstance(
             JerryMonitor.class.getClassLoader(),
             new Class<?>[] {Connection.class},
             (proxy, method, args) -> {
+              if (method.getDeclaringClass() == Object.class) return identity(proxy, method, args);
+              if (method.getName().equals("close") || method.getName().equals("abort")) {
+                try {
+                  Object result = invoke(target, method, args);
+                  hold.close();
+                  return result;
+                } catch (Throwable failure) {
+                  hold.failed();
+                  throw failure;
+                }
+              }
               Object value = invoke(target, method, args);
               if (value instanceof Statement
                   && (method.getName().equals("createStatement")
@@ -113,6 +136,7 @@ public final class JerryMonitor {
             JerryMonitor.class.getClassLoader(),
             new Class<?>[] {api},
             (proxy, method, args) -> {
+              if (method.getDeclaringClass() == Object.class) return identity(proxy, method, args);
               String name = method.getName();
               if (name.equals("getConnection")) return connection;
               if (!name.startsWith("execute")) return invoke(target, method, args);
@@ -190,6 +214,7 @@ public final class JerryMonitor {
 
           @Override
           public Object invoke(Object proxy, Method method, Object[] args) throws Throwable {
+            if (method.getDeclaringClass() == Object.class) return identity(proxy, method, args);
             String name = method.getName();
             if (consumer && name.equals("getMessageListener") && originalListener != null)
               return originalListener;
@@ -228,6 +253,7 @@ public final class JerryMonitor {
         JerryMonitor.class.getClassLoader(),
         new Class<?>[] {api},
         (proxy, method, args) -> {
+          if (method.getDeclaringClass() == Object.class) return identity(proxy, method, args);
           if (!method.getName().equals("onMessage")) return invoke(target, method, args);
           Scope scope = begin(context, "JMS_RECEIVE", "Listener");
           try {
@@ -241,11 +267,32 @@ public final class JerryMonitor {
         });
   }
 
+  private static Object identity(Object proxy, Method method, Object[] args) {
+    if ("equals".equals(method.getName())) return proxy == args[0];
+    if ("hashCode".equals(method.getName())) return System.identityHashCode(proxy);
+    return "JerryMonitor[" + proxy.getClass().getInterfaces()[0].getSimpleName() + "]";
+  }
+
   private static Object invoke(Object target, Method method, Object[] args) throws Throwable {
     try {
       return method.invoke(target, args);
     } catch (InvocationTargetException exception) {
       throw exception.getCause();
     }
+  }
+  /** Capture an active diagnostic trace before submitting an asynchronous task. */
+  @SuppressWarnings("unchecked")
+  public static Runnable wrap(ServletContext context, Runnable task) {
+    Objects.requireNonNull(task);
+    try {
+      Object bridge = context == null ? null : context.getAttribute(BRIDGE_ATTRIBUTE);
+      if (bridge instanceof Map) {
+        Object wrapper = ((Map<?, ?>) bridge).get("wrap");
+        if (wrapper instanceof java.util.function.Function)
+          return ((java.util.function.Function<Runnable, Runnable>) wrapper).apply(task);
+      }
+    } catch (RuntimeException | LinkageError ignored) {
+    }
+    return task;
   }
 }

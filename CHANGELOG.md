@@ -1,5 +1,16 @@
 # Changelog
 
+## 2.4.0
+
+- Follow a warning through an application timeline with deployment markers, HTTP and JVM metrics, pool and log links, a before/after comparison and a local JSON report.
+- Arm short, bounded diagnostic runs for specific extended applications. The new optional SDK correlates local HTTP, Quartz, JDBC and JMS spans and measures connection acquisition and hold times.
+- Compare a local Tomcat inventory with a second instance offline. The inventory excludes JDBC URLs, credentials and request content.
+- Resolve the statement under the cursor on the server. Keep active jobs out of idle expiry, support production confirmation and history limits, recover expired tabs and navigate variable-size results correctly.
+- Check actual deployment startup, count native Tomcat workers, serialize live snapshots once, avoid overlapping polls and group shared pool aliases.
+- Preserve time-weighted rates and extrema in chart history, cache closed archives, protect unrelated files during retention and fix log event filters and live scrolling.
+- Improve small-screen layouts and translations. Split deployment, session, data source and SQL result code into separate components.
+- Gate release publication on all five deployed WAR checks and verify the checksums of the tested artifacts.
+
 ## 2.1.5
 
 - Build the Tomcat 11 WAR directly against Tomcat 11 and Jakarta Servlet 6.1 with Java 17 through the `jerry-tomcat11` Maven module.

@@ -59,10 +59,47 @@ public final class SqlService implements AutoCloseable {
   private final long spoolLimit;
   // Admission and publication are guarded by openings. JDBC calls never hold that lock.
   private boolean stopped;
+  /** Only retain the close reason for recent timer expirations, scoped to the session owner. */
+  private final Map<String, String> expired =
+      java.util.Collections.synchronizedMap(
+          new LinkedHashMap<String, String>() {
+            @Override
+            protected boolean removeEldestEntry(Map.Entry<String, String> entry) {
+              return size() > 128;
+            }
+          });
+
+  public static final class ExpiredWorkspace extends IllegalArgumentException {
+    public final String reason;
+
+    public ExpiredWorkspace() {
+      this(null);
+    }
+
+    ExpiredWorkspace(String reason) {
+      super("SQL-Sitzung ist abgelaufen oder nicht zugänglich.");
+      this.reason = reason;
+    }
+  }
+  /** Return executable boundaries without running any user SQL. */
+  public Map<String, Object> preview(String owner, String id, Map<String, Object> input) {
+    Workspace w = owned(owner, id);
+    String sql = Json.text(input, "sql", "");
+    if (sql.length() > 1000000)
+      throw new IllegalArgumentException("SQL-Skript überschreitet 1 MB.");
+    if (input.containsKey("cursor"))
+      return Json.map(
+          "sql",
+          SqlSplitter.atCursor(sql, w.dialect, Json.integer(input, "cursor", -1, 0, sql.length())),
+          "count",
+          1);
+    return Json.map("count", SqlSplitter.split(sql, w.dialect).size());
+  }
 
   private static final class Opening {
     final String owner, user, source;
     final boolean readOnly;
+    String poolKey;
     final CompletableFuture<Workspace> result = new CompletableFuture<>();
     // The worker owns the lease until the request decides whether to keep it.
     final CompletableFuture<Boolean> accepted = new CompletableFuture<>();
@@ -83,6 +120,7 @@ public final class SqlService implements AutoCloseable {
   static final class Workspace {
     final String id = UUID.randomUUID().toString(), owner, user, source;
     final Connection connection;
+    String poolKey;
     final boolean readOnly;
     final ReentrantLock lock = new ReentrantLock();
     final Map<String, Savepoint> savepoints =
@@ -278,7 +316,9 @@ public final class SqlService implements AutoCloseable {
     if (readOnlyOnly && !sources.enforcedReadOnly(source))
       throw new SecurityException(
           "SQL-Leserechte erfordern eine separat konfigurierte Datenquelle mit datenbankseitig erzwungenen Leserechten.");
-    Opening opening = new Opening(owner, user, source, readOnlyOnly);
+    Opening opening =
+        new Opening(owner, user, source, readOnlyOnly || sources.enforcedReadOnly(source));
+    opening.poolKey = sources.poolKey(source);
     reserve(opening);
     try {
       try {
@@ -295,6 +335,7 @@ public final class SqlService implements AutoCloseable {
       synchronized (openings) {
         if (stopped || opening.accepted.isDone())
           throw new IllegalStateException("SQL-Verbindungsaufbau beendet.");
+        workspace.poolKey = opening.poolKey;
         workspaces.put(workspace.id, workspace);
         openings.remove(opening);
         opening.accepted.complete(true);
@@ -324,11 +365,11 @@ public final class SqlService implements AutoCloseable {
       int owned = 0, sameSource = 0;
       for (Workspace workspace : workspaces.values()) {
         if (workspace.owner.equals(opening.owner)) owned++;
-        if (workspace.source.equals(opening.source)) sameSource++;
+        if (opening.poolKey.equals(workspace.poolKey)) sameSource++;
       }
       for (Opening pending : openings) {
         if (pending.owner.equals(opening.owner)) owned++;
-        if (pending.source.equals(opening.source)) sameSource++;
+        if (opening.poolKey.equals(pending.poolKey)) sameSource++;
       }
       if (owned >= 4 || sameSource >= config.number("sql.sessions.perSource", 4, 1, 16))
         throw new IllegalStateException("Verbindungslimit pro Benutzer oder Datenquelle erreicht.");
@@ -380,7 +421,7 @@ public final class SqlService implements AutoCloseable {
   private Workspace owned(String owner, String id) {
     Workspace workspace = workspaces.get(id);
     if (workspace == null || !workspace.owner.equals(owner) || workspace.closing)
-      throw new IllegalArgumentException("SQL-Sitzung ist abgelaufen oder nicht zugänglich.");
+      throw new ExpiredWorkspace(expired.get(owner + "|" + id));
     return workspace;
   }
 
@@ -423,6 +464,13 @@ public final class SqlService implements AutoCloseable {
         workspace.requiresRollback,
         "lastUse",
         workspace.lastUse,
+        "idleDeadline",
+        workspace.lastUse + config.number("sql.idle.minutes", 5, 1, 60) * 60000L,
+        "transactionDeadline",
+        workspace.transactionSince == 0
+            ? null
+            : workspace.transactionSince
+                + config.number("sql.transaction.minutes", 15, 1, 240) * 60000L,
         "savepoints",
         savepointNames,
         "job",
@@ -443,6 +491,8 @@ public final class SqlService implements AutoCloseable {
     if (sql.length() > 1000000)
       throw new IllegalArgumentException("SQL-Skript überschreitet 1 MB.");
     final List<String> statements = SqlSplitter.split(sql, workspace.dialect);
+    if (Boolean.TRUE.equals(input.get("single")) && statements.size() != 1)
+      throw new IllegalArgumentException("Bitte genau ein Statement markieren.");
     for (String statement : statements) {
       String plain =
           statement.replaceAll("(?s)/\\*.*?\\*/", " ").replaceAll("(?m)--[^\\r\\n]*", " ").trim();
@@ -451,10 +501,15 @@ public final class SqlService implements AutoCloseable {
         throw new IllegalArgumentException(
             "Transaktionen bitte über Commit, Rollback, Savepoint und Autocommit steuern.");
     }
+    if (!workspace.readOnly
+        && config.bool("environment.production", false)
+        && !Boolean.TRUE.equals(input.get("confirmed")))
+      throw new IllegalStateException("Produktivzugriff bestätigen.");
     final String requestId = Json.text(input, "requestId", "");
     if (!requestId.matches("[A-Za-z0-9_-]{8,80}"))
       throw new IllegalArgumentException("Eindeutige requestId fehlt.");
     synchronized (workspace) {
+      if (workspace.closing) throw new ExpiredWorkspace();
       if (workspace.job != null && workspace.job.id.equals(requestId)) {
         if (!workspace.job.fingerprint.equals(Audit.fingerprint(sql)))
           throw new IllegalArgumentException("requestId wurde mit anderem SQL wiederverwendet.");
@@ -785,7 +840,7 @@ public final class SqlService implements AutoCloseable {
       audit.event(workspace.user, "sql." + action, workspace.source, "ERROR");
       throw exception;
     } finally {
-      workspace.lock.unlock();
+      release(workspace);
     }
   }
 
@@ -953,7 +1008,7 @@ public final class SqlService implements AutoCloseable {
       }
       return result;
     } finally {
-      workspace.lock.unlock();
+      release(workspace);
     }
   }
 
@@ -980,7 +1035,18 @@ public final class SqlService implements AutoCloseable {
 
   public Map<String, Object> page(String owner, String id, String resultId, int offset, int limit)
       throws IOException {
-    QueryResult result = result(owned(owner, id), resultId);
+    Workspace w = owned(owner, id);
+    if (!w.lock.tryLock()) throw new IllegalStateException("Verbindung beschäftigt.");
+    try {
+      return readPage(w, resultId, offset, limit);
+    } finally {
+      release(w);
+    }
+  }
+
+  private Map<String, Object> readPage(Workspace w, String resultId, int offset, int limit)
+      throws IOException {
+    QueryResult result = result(w, resultId);
     List<List<String>> rows = new ArrayList<>();
     long bytes = 0;
     if (offset >= result.count)
@@ -1017,6 +1083,17 @@ public final class SqlService implements AutoCloseable {
       String owner, String id, String resultId, OutputStream output, Map<String, Object> options)
       throws IOException {
     Workspace workspace = owned(owner, id);
+    if (!workspace.lock.tryLock()) throw new IllegalStateException("Verbindung beschäftigt.");
+    try {
+      exportLocked(workspace, resultId, output, options);
+    } finally {
+      release(workspace);
+    }
+  }
+
+  private void exportLocked(
+      Workspace workspace, String resultId, OutputStream output, Map<String, Object> options)
+      throws IOException {
     QueryResult result = result(workspace, resultId);
     String separator = Json.text(options, "separator", ";");
     if (!Arrays.asList(";", ",", "\t", "|").contains(separator))
@@ -1096,10 +1173,25 @@ public final class SqlService implements AutoCloseable {
     long now = System.currentTimeMillis();
     long idle = config.number("sql.idle.minutes", 5, 1, 60) * 60000L;
     long transaction = config.number("sql.transaction.minutes", 15, 1, 240) * 60000L;
-    for (Workspace workspace : workspaces.values())
-      if (now - workspace.lastUse > idle
-          || (workspace.transactionSince > 0 && now - workspace.transactionSince > transaction))
-        closeWorkspace(workspace);
+    for (Workspace w : workspaces.values()) {
+      synchronized (w) {
+        boolean hard = w.transactionSince > 0 && now - w.transactionSince > transaction;
+        if (!hard
+            && (now - w.lastUse <= idle
+                || w.lock.isLocked()
+                || w.job != null
+                    && ("RUNNING".equals(w.job.state) || "QUEUED".equals(w.job.state)))) continue;
+        expired.put(w.owner + "|" + w.id, hard ? "TRANSACTION_TIMEOUT" : "IDLE_TIMEOUT");
+        w.closing = true;
+      }
+      closeWorkspace(w);
+    }
+  }
+
+  private void release(Workspace w) {
+    w.lastUse = System.currentTimeMillis();
+    w.lock.unlock();
+    if (w.closing) dispose(w);
   }
 
   private void closeWorkspace(Workspace workspace) {

@@ -408,4 +408,89 @@ class SqlServiceTest {
     assertEquals("ä;雪", rows.get(0).get(1));
     assertEquals(10, rows.size());
   }
+
+  @Test
+  void idleCleanupDoesNotCancelRunningOrQueuedWork() throws Exception {
+    String id = (String) service.open("A", "A", "db", false).get("id");
+    java.lang.reflect.Field field = SqlService.class.getDeclaredField("workspaces");
+    field.setAccessible(true);
+    SqlService.Workspace w = (SqlService.Workspace) ((Map<?, ?>) field.get(service)).get(id);
+    w.lastUse = 1;
+    w.job = new SqlService.Job("request_1", "select 1");
+    service.reap();
+    assertEquals(1, service.list("A").size());
+    w.job.state = "RUNNING";
+    service.reap();
+    assertEquals(1, service.list("A").size());
+    w.job.state = "DONE";
+    service.reap();
+    assertTrue(service.list("A").isEmpty());
+  }
+
+  @Test
+  void singleExecutionRejectsMultipleCommands() throws Exception {
+    String id = (String) service.open("A", "A", "db", false).get("id");
+    assertThrows(
+        IllegalArgumentException.class,
+        () ->
+            service.execute(
+                "A",
+                id,
+                Json.map(
+                    "requestId", "test_multiple", "sql", "select 1; select 2", "single", true)));
+  }
+
+  @Test
+  void productionRequiresOptInAndDisablingHistoryPreservesScripts() throws Exception {
+    try {
+      System.setProperty("jerry.environment.production", "true");
+      String id = service.open("owner", "user", "db", false).get("id").toString();
+      Map<String, Object> sql = Json.map("sql", "SELECT 1", "requestId", "production_request");
+      assertThrows(IllegalStateException.class, () -> service.execute("owner", id, sql));
+      sql.put("confirmed", true);
+      assertNotNull(service.execute("owner", id, sql));
+      UserStore users = new UserStore(new Config());
+      users.save(
+          "user",
+          Json.map(
+              "history",
+              java.util.Arrays.asList(
+                  Json.map("time", System.currentTimeMillis(), "sql", "select 1")),
+              "scripts",
+              java.util.Arrays.asList(Json.map("name", "task"))));
+      System.setProperty("jerry.sql.history.enabled", "false");
+      assertEquals(0, ((List<?>) users.load("user").get("history")).size());
+      System.clearProperty("jerry.sql.history.enabled");
+      assertEquals(0, ((List<?>) users.load("user").get("history")).size());
+      assertEquals(1, ((List<?>) users.load("user").get("scripts")).size());
+    } finally {
+      System.clearProperty("jerry.environment.production");
+      System.clearProperty("jerry.sql.history.enabled");
+    }
+  }
+
+  @Test
+  void resourceLinksShareThePhysicalPoolLimit() throws Exception {
+    System.setProperty("jerry.sql.sessions.perSource", "1");
+    service.close();
+    service =
+        new SqlService(
+            new Config(),
+            audit,
+            new DataSources() {
+              public List<Map<String, Object>> list() {
+                return Collections.emptyList();
+              }
+
+              public DataSource resolve(String id) {
+                return source;
+              }
+
+              public String poolKey(String id) {
+                return "physical";
+              }
+            });
+    service.open("a", "user", "source", false);
+    assertThrows(IllegalStateException.class, () -> service.open("b", "other", "alias", false));
+  }
 }

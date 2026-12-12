@@ -12,6 +12,11 @@ public interface DataSources {
 
   DataSource resolve(String id) throws Exception;
 
+  /** A shared identity limits leases through multiple aliases of the same pool. */
+  default String poolKey(String id) {
+    return id;
+  }
+
   default boolean enforcedReadOnly(String id) {
     return false;
   }

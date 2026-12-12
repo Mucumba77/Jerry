@@ -68,7 +68,7 @@ foreach($target in ($targets | Where-Object { $_.family -in $Family })) {
 </Server>
 "@
   [IO.File]::WriteAllText("$base/conf/server.xml",$server,[Text.UTF8Encoding]::new($false))
-  [IO.File]::WriteAllText("$base/conf/jerry.properties","monitor.interval.seconds=2`nmonitor.pool.interval.seconds=10`n",[Text.UTF8Encoding]::new($false))
+  [IO.File]::WriteAllText("$base/conf/jerry.properties","monitor.interval.seconds=2`nmonitor.pool.interval.seconds=10`nmonitor.auto.seconds=10`n",[Text.UTF8Encoding]::new($false))
   $arguments=@('-Xms64m','-Xmx384m',"-Dcatalina.home=$tomcatHome","-Dcatalina.base=$base","-Djava.io.tmpdir=$base/temp",'-Djava.util.logging.manager=org.apache.juli.ClassLoaderLogManager',"-Djava.util.logging.config.file=$base/conf/logging.properties",'-classpath',"$tomcatHome/bin/bootstrap.jar;$tomcatHome/bin/tomcat-juli.jar",'org.apache.catalina.startup.Bootstrap','start')
   $quoted=$arguments | ForEach-Object {'"'+$_+'"'}
   $process=Start-Process -FilePath "$($target.java)/bin/java.exe" -ArgumentList $quoted -WorkingDirectory $base -WindowStyle Hidden -RedirectStandardOutput "$base/console.out.log" -RedirectStandardError "$base/console.err.log" -PassThru

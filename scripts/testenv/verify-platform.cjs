@@ -106,6 +106,43 @@ async function checkPlatform(server) {
   console.log('PASS Native Tomcat 11 WAR uses Java 17 bytecode and the Jakarta Servlet 6.1 descriptor');
 }
 
+async function deploymentTest(){
+  const {execFileSync}=require("node:child_process");
+  const work=await fs.mkdtemp(path.join(process.env.JERRY_TEST_LOG_DIR,"deployment-"));
+  await fs.mkdir(path.join(work,"WEB-INF"));
+  for(const broken of [false,true]){
+    const target="/verify"+(broken?"failed":"success");
+    const version="v"+Date.now();
+    const descriptor=broken?"<listener><listener-class>test.UnavailableListener</listener-class></listener>":"";
+    await fs.writeFile(path.join(work,"WEB-INF","web.xml"),"<web-app>"+descriptor+"</web-app>");
+    const war=path.join(work,"fixture.war");
+    execFileSync("jar",["cf",war,"-C",work,"WEB-INF"]);
+    const r=await request("/jerry/api/deploy?host=localhost&path="+target+"&version="+version,{method:"POST",body:await fs.readFile(war),headers:{"X-CSRF-Token":csrf,"Content-Type":"application/octet-stream"}});
+    const reply=await r.json();
+    assert.equal(r.status,broken?409:200,JSON.stringify(reply));
+    const app=(await api("/applications")).find(a=>a.version===version&&a.path===target);
+    assert.ok(app);assert.equal(app.running,!broken);
+    const journal=await api("/applications/"+app.id+"/incidents");
+    assert.ok(journal.events.some(e=>e.kind===(broken?"DEPLOY_FAILED":"DEPLOY")));
+  }
+  console.log("PASS successful and failed WAR startups verified against actual context state");
+}
+async function autoDiagnosis(endpoint,app){
+  const settings=(await api('/alerts')).settings;
+  try {
+    await api(endpoint,{mode:"EXTENDED"});
+    assert.equal((await api(endpoint,{action:"auto",enabled:true})).auto,true);
+    await api("/alerts",{...settings,enabled:true,heapEnabled:true,heapPercent:1,delaySeconds:1});
+    await until(()=>api(endpoint),row=>row.profile.mode==="DIAGNOSTIC",12000);
+    await until(()=>api(endpoint),row=>row.profile.mode==="EXTENDED",14000);
+    const markers=(await api("/applications/"+app+"/incidents")).events;
+    const index=markers.map(r=>r.kind).lastIndexOf("AUTO");
+    assert.ok(index>=0);assert.equal(markers.slice(index).filter(e=>e.kind==="THREADS").length,3);
+    await api(endpoint,{mode:"BASIC"});
+    assert.equal((await api(endpoint)).auto,false);
+    console.log("PASS opt-in, delayed trigger, 3 thread samples, lease expiry and return to EXTENDED");
+  }finally{await api('/alerts',settings)}
+}
 async function main(){
   await request('/jerry/');const login=await request('/jerry/j_security_check',{method:'POST',headers:{'Content-Type':'application/x-www-form-urlencoded'},body:new URLSearchParams({j_username:'platform-admin',j_password:password})});assert.equal(login.status,303);
   const me=await api('/me');csrf=me.csrf;assert.equal(me.version,process.env.JERRY_PROJECT_VERSION || require('../../frontend/package.json').version);
@@ -132,6 +169,12 @@ async function main(){
   await checkIndependentSqlOpens(sources, source);
   await checkLogFollow();
   const session=await api('/sql',{source:source.id});assert.equal(session.autoCommit,false);
+  assert.equal(typeof (await api('/summary')).connectorBusyWorkers,'number');
+  const inventory=await api('/inventory');
+  assert.ok(inventory.Servlet.endsWith('HttpServletRequest'));
+  assert.ok(!JSON.stringify(inventory).includes('jdbc:h2:'));
+  const preview=await api('/sql/'+session.id+'/preview',{sql:"SELECT 'DELIMITER'; SELECT 2;",cursor:2});
+  assert.equal(preview.count,1);assert.equal(preview.sql.trim().replace(/;$/,''),"SELECT 'DELIMITER'");
   const columns=await api(`/sql/${session.id}/metadata?schema=INFORMATION_SCHEMA&table=TABLES&columnsOnly=true`);
   assert.ok(columns.columns.some(column=>column.COLUMN_NAME==='TABLE_NAME'));
   assert.ok(!('indexes' in columns));
@@ -145,8 +188,16 @@ async function main(){
   await api(endpoint,{mode:'BASIC'});assert.equal((await fetch(base+'/fixture/api')).status,200);assert.equal((await api(endpoint)).telemetry.operations.length,0);
   await api(endpoint,{mode:'EXTENDED'});await until(()=>api(endpoint),v=>v.instrumentation.bridgeReady);assert.equal((await fetch(base+'/fixture/api')).status,200);
   const extended=await until(()=>api(endpoint),v=>v.telemetry.operations.some(o=>o.operation.startsWith('SQL'))&&v.telemetry.operations.some(o=>o.operation.startsWith('HTTP_OUTBOUND')));assert.equal(extended.profile.mode,'EXTENDED');
+  for(const name of ["SQL_WAIT","SQL_HOLD"])assert.ok(extended.telemetry.operations.some(o=>o.operation.startsWith(name)),name);
   await api(endpoint,{mode:'DIAGNOSTIC',seconds:10});assert.equal((await fetch(base+'/fixture/api?action=error')).status,200);await until(()=>api(endpoint),v=>v.telemetry.details.some(e=>e.operation.startsWith('SQL')&&e.status===500));
+  const diagnostic=await until(()=>api('/applications/'+fixture.id+'/incidents'),v=>v.telemetry.details.some(r=>r.operation.startsWith('HTTP ·')));
+  const failure=diagnostic.telemetry.details.find(d=>d.operation.startsWith("SQL")&&d.status===500);
+  assert.ok(failure.trace&&diagnostic.telemetry.details.some(d=>d.span===failure.parent&&d.trace===failure.trace));
+  assert.ok(diagnostic.events.some(e=>e.kind==="DIAGNOSTIC"));
+  assert.equal((await request('/jerry/api/sql/'+session.id)).status,410);
+  console.log("PASS inventory, thread activity, cursor preview, session expiry, JDBC timing and correlated traces");
   await api(endpoint,{mode:'BASIC'});const jar=await request(`/jerry/instrumentation/jerry-instrumentation-${me.version}.jar`);assert.equal(jar.status,200);assert.equal(Buffer.from(await jar.arrayBuffer()).subarray(0,2).toString(),'PK');
+  if(process.env.JERRY_TEST_BROWSER==='1'){await autoDiagnosis(endpoint,fixture.id);await deploymentTest();}
   console.log(`PASS Tomcat ${process.env.JERRY_TEST_VERSION} / Java ${me.server.java}: login, JSP, SQL and monitoring profiles`);
 }
 main().catch(e=>{console.error(e.stack);process.exitCode=1});

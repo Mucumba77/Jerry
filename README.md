@@ -10,15 +10,15 @@ The Jerry Wiki explains installation, security, configuration, monitoring, SQL, 
 
 ## Choose a distribution
 
-All platform builds share Jerry version **2.1.5**. Select the WAR that matches your Tomcat family:
+All platform builds share Jerry version **2.4.0**. Select the WAR that matches your Tomcat family:
 
 | WAR | Target | Minimum Java | Servlet namespace |
 | --- | --- | --- | --- |
-| `jerry-2.1.5-tomcat85.war` | Tomcat 8.5 | 8 | `javax` |
-| `jerry-2.1.5-tomcat9.war` | Tomcat 9.0 | 8 | `javax` |
-| `jerry-2.1.5-tomcat100.war` | Tomcat 10.0 | 8 | `jakarta` |
-| `jerry-2.1.5-tomcat101.war` | Tomcat 10.1 | 11 | `jakarta` |
-| `jerry-2.1.5-tomcat11.war` | Tomcat 11.0 | 17 | `jakarta` |
+| `jerry-2.4.0-tomcat85.war` | Tomcat 8.5 | 8 | `javax` |
+| `jerry-2.4.0-tomcat9.war` | Tomcat 9.0 | 8 | `javax` |
+| `jerry-2.4.0-tomcat100.war` | Tomcat 10.0 | 8 | `jakarta` |
+| `jerry-2.4.0-tomcat101.war` | Tomcat 10.1 | 11 | `jakarta` |
+| `jerry-2.4.0-tomcat11.war` | Tomcat 11.0 | 17 | `jakarta` |
 
 Tomcat 8.5 and 10.0 have reached end of support. The Tomcat 10 builds use Apache's Jakarta EE migration tool. The Tomcat 11 WAR is compiled directly against Tomcat 11 and Jakarta Servlet 6.1 with Java 17. Jerry uses Tomcat internals, so verify the intended patch level and providers in a staging environment before production deployment.
 
@@ -33,6 +33,9 @@ Jerry's `META-INF/context.xml` requires `privileged="true"` to inspect its host 
 The optional configuration file is `$CATALINA_BASE/conf/jerry.properties`; [docs/jerry.properties.example](docs/jerry.properties.example) lists the settings. The default data directory is `$CATALINA_BASE/data/jerry`. Credentials can be read from environment variables. Jerry has no mandatory external database or broker.
 
 ## Capabilities
+
+- [Incident investigation and upgrade comparison](docs/OPERATIONS-2.4.md) ([Deutsch](docs/BETRIEB-2.4.md)) with an application timeline, deployment comparisons, bounded opt-in diagnostics and local JSON reports.
+- Local correlation of instrumented JDBC, HTTP and JMS client calls with servlet requests and Quartz jobs. The optional 2.4 adapter adds JDBC wait and hold timings and explicit asynchronous hand-off.
 
 - JVM, heap, GC, request processor, connector, thread, cluster and pool monitoring with local history and CSV chart exports.
 - Application lifecycle, sessions, servlet mappings, JSP compilation, scoped JMX inspection and framework monitoring.

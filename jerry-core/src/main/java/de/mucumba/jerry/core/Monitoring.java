@@ -302,13 +302,19 @@ public final class Monitoring {
   }
 
   public List<Map<String, Object>> threads(boolean stacks) {
+    return threads(stacks, 0);
+  }
+
+  public List<Map<String, Object>> threads(boolean stacks, long selected) {
     ThreadMXBean bean = ManagementFactory.getThreadMXBean();
     long[] deadlocks =
         bean.isSynchronizerUsageSupported()
             ? bean.findDeadlockedThreads()
             : bean.findMonitorDeadlockedThreads();
     List<Map<String, Object>> result = new ArrayList<>();
-    for (ThreadInfo info : bean.getThreadInfo(bean.getAllThreadIds(), stacks ? 100 : 0)) {
+    for (ThreadInfo info :
+        bean.getThreadInfo(
+            selected > 0 ? new long[] {selected} : bean.getAllThreadIds(), stacks ? 100 : 0)) {
       if (info == null) continue;
       boolean deadlocked = false;
       if (deadlocks != null)

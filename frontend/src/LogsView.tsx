@@ -68,7 +68,18 @@ function lineGroups(lines: Row[]) {
   }
   return groups;
 }
-export default function LogsView() {
+function localDate(value: string | null) {
+  const time = Number(value);
+  const date = new Date(time);
+  return time > 0 && Number.isFinite(date.getTime())
+    ? new Date(time - date.getTimezoneOffset() * 60000)
+        .toISOString()
+        .slice(0, 19)
+    : "";
+}
+export default function LogsView({ params }: { params: URLSearchParams }) {
+  const follow = useRef(true),
+    [unread, setUnread] = useState(0);
   const files = useLoad<Row[]>("/logs", [], 30000),
     user = useUser(),
     notify = useNotify();
@@ -83,13 +94,13 @@ export default function LogsView() {
     [wrap, setWrap] = useState(false),
     [query, setQuery] = useState(""),
     [level, setLevel] = useState(""),
-    [from, setFrom] = useState(""),
-    [to, setTo] = useState(""),
+    [from, setFrom] = useState(localDate(params.get("from"))),
+    [to, setTo] = useState(localDate(params.get("to"))),
     [thread, setThread] = useState(""),
     [logger, setLogger] = useState(""),
     [search, setSearch] = useState<Row | null>(null),
     [searching, setSearching] = useState(false),
-    [showFilters, setShowFilters] = useState(false),
+    [showFilters, setShowFilters] = useState(!!from),
     [loggers, setLoggers] = useState(false),
     [expanded, setExpanded] = useState<Set<number>>(new Set());
   const viewport = useRef<HTMLDivElement>(null),
@@ -121,17 +132,34 @@ export default function LogsView() {
       if (append && pageRef.current && !next.rotated) {
         const previous = pageRef.current;
         const cutoff = previous.followCursor ?? previous.next;
+        if (!follow.current) {
+          const last = previous.lines.at(-1)?.offset ?? -1;
+          const count = next.lines.filter(
+            (line: Row) => line.offset > last,
+          ).length;
+          if (count) setUnread((n) => n + count);
+          if (next.lines.length + previous.lines.length > 2000) {
+            setTail(false);
+            notify(t("Live-Pause"));
+            return;
+          }
+        }
         next.lines = [
           ...previous.lines.filter((line: Row) => line.offset < cutoff),
           ...next.lines,
         ].slice(-2000);
         next.start = next.lines[0]?.offset ?? next.start;
       }
+      if (next.rotated || !append) {
+        setExpanded(new Set());
+        follow.current = true;
+        setUnread(0);
+      }
       setPage(next);
       setError("");
       if (append)
         requestAnimationFrame(() => {
-          if (viewport.current)
+          if (viewport.current && follow.current)
             viewport.current.scrollTop = viewport.current.scrollHeight;
         });
       if (next.rotated)
@@ -520,7 +548,28 @@ export default function LogsView() {
               "Stacktraces lassen sich aufklappen. „Live“ verfolgt die aktuelle Datei; ältere und komprimierte Logs werden über die Dateiauswahl geöffnet.",
             )}
           </p>
+          {unread > 0 && (
+            <button
+              className="button"
+              onClick={() => {
+                follow.current = true;
+                setUnread(0);
+                if (viewport.current)
+                  viewport.current.scrollTop = viewport.current.scrollHeight;
+                setTail(true);
+              }}
+            >
+              ↓ {unread} · {t("Live")}
+            </button>
+          )}
           <div
+            onScroll={(e) => {
+              if (!tail) return;
+              const el = e.currentTarget;
+              follow.current =
+                el.scrollHeight - el.scrollTop - el.clientHeight < 25;
+              if (follow.current) setUnread(0);
+            }}
             ref={viewport}
             aria-label={t("Log-Inhalt")}
             className={"log-viewport " + (wrap ? "wrap" : "")}
@@ -598,7 +647,8 @@ export default function LogsView() {
                 detail={t("Aktuelle und ältere Dateien findest du links.")}
               />
             ) : (
-              groups.map((group, index) => {
+              groups.map((group) => {
+                const index = group[0].offset;
                 const row = group[0],
                   open = expanded.has(index);
                 return (

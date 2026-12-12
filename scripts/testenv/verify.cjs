@@ -205,8 +205,8 @@ async function main() {
       assert.equal(workspace.transactionOpen,false);
     });
     await check('SQL workspace ownership enforced across HTTP sessions', async () => {
-      await other.api(`/sql/${workspace.id}`,{},400);
-      await other.post(`/sql/${workspace.id}/commit`,{},400);
+      await other.api(`/sql/${workspace.id}` ,{},410);
+      await other.post(`/sql/${workspace.id}/commit`,{},410);
     });
     await check('Multiple SQL commands and quoted semicolons', async () => {
       const status = await execute(admin,workspace.id,"SELECT * FROM TEST_CUSTOMERS ORDER BY ID; SELECT 'eins;zwei' AS TEXT;");

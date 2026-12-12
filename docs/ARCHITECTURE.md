@@ -8,6 +8,14 @@ The `JerryRuntime` owns collectors and closes them on undeploy. Background work 
 
 Pool collection reads JMX counters from registered data sources and uses available getters on previously resolved sources as a fallback. It samples without borrowing connections. SQL workspaces reserve capacity before connecting on a bounded worker pool. If an HTTP wait times out, the worker returns any connection that arrives later. An open workspace is bound to a user session and a single physical JDBC lease. Closing it rolls back uncommitted work. User-provided SQL, credentials, request bodies and messages are not recorded by the instrumentation adapters. See [instrumentation.md](instrumentation.md) for the precise scope and limits.
 
+## Data flow in 2.4
+
+The Tomcat adapter delegates to `TomcatDeployments`, `TomcatSessions` and `TomcatDataSources`. The latter associates ResourceLinks with their underlying resource for pool charts, warning identity and SQL connection budgets. The page consumes a shared snapshot. Explicit detail refresh can resolve a named resource.
+
+`MetricReader` builds an in-memory offset index at minute granularity. Queries project metric groups for the selected view while parsing JSONL. `MetricRollup` merges observations and preserves extrema and time-weighted rates. Completed daily archives can reuse ten-minute summaries in a bounded cache. The store recognizes its own raw and minute file names for retention.
+
+`IncidentJournal` records bounded local markers and schedules a small number of thread observations. Automatic triggers use the existing monitoring profile lease and application limit. Only administrators can arm an application. The operator timeline combines these markers with local history. See the [operations guide](OPERATIONS-2.4.md) for retention, permissions and sampling limits.
+
 ## Platform artifacts
 
 The default Maven reactor compiles the shared code against Java 8 and the Java EE Servlet API for Tomcat 8.5 and 9. The Apache Jakarta migration tool transforms that WAR for Tomcat 10. The `tomcat11` Maven profile stages the shared web and Catalina sources with Jakarta Servlet imports, adds a Tomcat 11 implementation of context binding, and compiles the sources directly against Tomcat 11 with `--release 17`. It packages a Servlet 6.1 descriptor and expects Catalina, Jasper and the Servlet API from the running container.
@@ -18,9 +26,9 @@ Three optional adapter variants are built:
 
 | Adapter | Servlet API | JMS API |
 | --- | --- | --- |
-| `jerry-instrumentation-2.1.5-javax.jar` | `javax.servlet` | `javax.jms` |
-| `jerry-instrumentation-2.1.5-jakarta.jar` | `jakarta.servlet` | `jakarta.jms` |
-| `jerry-instrumentation-2.1.5-jakarta-servlet-javax-jms.jar` | `jakarta.servlet` | `javax.jms` |
+| `jerry-instrumentation-2.4.0-javax.jar` | `javax.servlet` | `javax.jms` |
+| `jerry-instrumentation-2.4.0-jakarta.jar` | `jakarta.servlet` | `jakarta.jms` |
+| `jerry-instrumentation-2.4.0-jakarta-servlet-javax-jms.jar` | `jakarta.servlet` | `javax.jms` |
 
 The Jakarta WAR offers the Jakarta adapter by default and includes the legacy-JMS variant separately. JMS monitoring is client-side; Jerry does not require a broker and does not report broker queue depth. The HTTP adapter measures until response headers, not full body consumption. Spring version compatibility and provider-specific interfaces must be verified in the target application.
 

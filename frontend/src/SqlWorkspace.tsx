@@ -1,10 +1,10 @@
-import { t } from "./i18n";
+import { ResultGrid, CsvModal } from "./SqlResults";
+import { locale, t, tr } from "./i18n";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
   Braces,
   Check,
   ChevronDown,
-  ChevronLeft,
   ChevronRight,
   Code2,
   Database,
@@ -29,18 +29,10 @@ import {
   Unlock,
   X,
 } from "lucide-react";
-import { format as formatSql } from "sql-formatter";
+import { ApiError } from "./api";
 import Editor from "./Editor";
 import type { CompletionTable } from "./sqlCompletion";
-import {
-  api,
-  duration,
-  formatBytes,
-  formatDate,
-  formatNumber,
-  Row,
-  url,
-} from "./api";
+import { api, duration, formatDate, formatNumber, Row } from "./api";
 import {
   Badge,
   Code,
@@ -59,7 +51,9 @@ import {
   useUser,
 } from "./components";
 
-type SqlTab = {
+export type SqlTab = {
+  expired?: boolean;
+  reason?: string;
   id: string;
   title: string;
   text: string;
@@ -70,7 +64,7 @@ type SqlTab = {
 };
 type Preferences = { scripts: Row[]; history: Row[] };
 const busy = (tab?: SqlTab) =>
-  ["QUEUED", "RUNNING"].includes(tab?.session.job?.state);
+  !!tab?.expired || ["QUEUED", "RUNNING"].includes(tab?.session.job?.state);
 export default function SqlWorkspace({ source }: { source?: string }) {
   const user = useUser(),
     notify = useNotify(),
@@ -99,6 +93,17 @@ export default function SqlWorkspace({ source }: { source?: string }) {
     [resultKey, setResultKey] = useState(""),
     [rowLimit, setRowLimit] = useState(100000),
     [queryTimeout, setQueryTimeout] = useState(60);
+  const [restored, setRestored] = useState(false),
+    [now, setNow] = useState(Date.now()),
+    [submitting, setSubmitting] = useState(false);
+  const submittingRef = useRef(false),
+    saves = useRef(Promise.resolve());
+  const settings = user.settings || {};
+  useEffect(() => {
+    if (!tabs.length) return;
+    const tick = setInterval(() => setNow(Date.now()), 1000);
+    return () => clearInterval(tick);
+  }, [tabs.length]);
   const prefsRef = useRef(preferences),
     loaded = useRef(false),
     autoSource = useRef("");
@@ -107,15 +112,20 @@ export default function SqlWorkspace({ source }: { source?: string }) {
   const completionGeneration = useRef(0);
   prefsRef.current = preferences;
   const tab = tabs.find((t) => t.id === active);
+  const latestTab = useRef(tab);
+  latestTab.current = tab;
   function update(id: string, patch: Partial<SqlTab>) {
     setTabs((previous) =>
       previous.map((t) => (t.id === id ? { ...t, ...patch } : t)),
     );
   }
   async function persist(next: Preferences) {
+    prefsRef.current = next;
     setPreferences(next);
     try {
-      await api("/preferences", next);
+      const write = saves.current.then(() => api<void>("/preferences", next));
+      saves.current = write.catch(() => {});
+      await write;
     } catch (e) {
       notify("Speichern fehlgeschlagen: " + (e as Error).message, "error");
     }
@@ -124,7 +134,13 @@ export default function SqlWorkspace({ source }: { source?: string }) {
     if (!user.permissions.sql || loaded.current) return;
     loaded.current = true;
     api<Preferences>("/preferences")
-      .then(setPreferences)
+      .then((value) => {
+        if (
+          !prefsRef.current.history.length &&
+          !prefsRef.current.scripts.length
+        )
+          setPreferences(value);
+      })
       .catch((e) => notify(e.message, "error"));
     api<Row[]>("/sql")
       .then((sessions) => {
@@ -139,6 +155,7 @@ export default function SqlWorkspace({ source }: { source?: string }) {
               session: s,
             })),
         ]);
+        setRestored(true);
         if (sessions[0]) setActive((current) => current || sessions[0].id);
       })
       .catch((e) => notify(e.message, "error"));
@@ -163,11 +180,28 @@ export default function SqlWorkspace({ source }: { source?: string }) {
       return changed ? next : previous;
     });
   }, [sources.data, tabs.length]);
-  async function connect(id: string) {
+  async function connect(id: string, replacing?: SqlTab) {
     if (!id) return;
     setConnecting(true);
     setError("");
     try {
+      const sourceRowSelected = sources.data?.find((s) => s.id === id);
+      if (
+        settings.production &&
+        user.permissions.sqlWrite &&
+        !sourceRowSelected?.readOnlyEnforced &&
+        !window.confirm(
+          settings.environment +
+            " · " +
+            sourceRowSelected?.application +
+            " · " +
+            sourceRowSelected?.name +
+            " · " +
+            t("Schreibzugriff") +
+            "?",
+        )
+      )
+        return;
       const session = await api<Row>("/sql", { source: id });
       const sourceRow = sources.data?.find((s) => s.id === id);
       const next: SqlTab = {
@@ -177,7 +211,11 @@ export default function SqlWorkspace({ source }: { source?: string }) {
           session.dialect === "oracle" ? "SELECT 1 FROM DUAL;" : "SELECT 1;",
         session,
       };
-      setTabs((previous) => [...previous, next]);
+      if (replacing) next.text = replacing.text;
+      setTabs((previous) => [
+        ...previous.filter((t) => t.id !== replacing?.id),
+        next,
+      ]);
       setActive(next.id);
       setSelectedSource(id);
       notify(t("Verbindung geöffnet. Autocommit ist aus."));
@@ -188,16 +226,22 @@ export default function SqlWorkspace({ source }: { source?: string }) {
     }
   }
   useEffect(() => {
-    if (source && sources.data && autoSource.current !== source) {
+    if (!source) {
+      autoSource.current = "";
+      return;
+    }
+    if (restored && sources.data && autoSource.current !== source) {
       autoSource.current = source;
       setSelectedSource(source);
-      const existing = tabs.find((t) => t.session.source === source);
+      const existing = tabs.find(
+        (t) => t.session.source === source && !t.expired,
+      );
       if (existing) setActive(existing.id);
       else void connect(source);
     }
-  }, [source, sources.data]);
+  }, [source, sources.data, restored]);
   useEffect(() => {
-    if (!active) return;
+    if (!active || tab?.expired) return;
     let alive = true;
     const id = active;
     let timer: number;
@@ -206,6 +250,14 @@ export default function SqlWorkspace({ source }: { source?: string }) {
         const session = await api<Row>("/sql/" + id + "?preview=false");
         if (alive) update(id, { session });
       } catch (e) {
+        if (alive && e instanceof ApiError && e.status === 410) {
+          update(id, {
+            expired: true,
+            reason: e.reason,
+            session: { ...tab?.session, transactionOpen: false, job: null },
+          });
+          return;
+        }
         if (alive) setError((e as Error).message);
       }
       if (alive)
@@ -219,7 +271,7 @@ export default function SqlWorkspace({ source }: { source?: string }) {
       alive = false;
       clearTimeout(timer);
     };
-  }, [active, tab?.session.job?.state]);
+  }, [active, tab?.session.job?.state, tab?.expired]);
   useEffect(() => {
     if (tab && !tab.metadata && !busy(tab)) void loadMetadata(tab);
   }, [active, tab?.session.job?.state]);
@@ -276,8 +328,14 @@ export default function SqlWorkspace({ source }: { source?: string }) {
     completionColumns.current.set(key, pending);
     return pending;
   }
-  async function execute(sql: string) {
-    if (!tab || busy(tab)) return;
+  async function execute(sql: string, cursor?: number, script = false) {
+    if (
+      !tab ||
+      busy(tab) ||
+      submittingRef.current ||
+      tab.session.requiresRollback
+    )
+      return;
     if (!sql.trim()) {
       notify(t("SQL-Statement auswählen oder eingeben."), "error");
       return;
@@ -286,7 +344,41 @@ export default function SqlWorkspace({ source }: { source?: string }) {
     setResultKey("");
     const id = tab.id;
     try {
+      submittingRef.current = true;
+      setSubmitting(true);
+      const plan = await api<{ count: number; sql?: string }>(
+        "/sql/" + id + "/preview",
+        { sql, cursor },
+      );
+      if (
+        latestTab.current?.id !== id ||
+        latestTab.current.text !== tab.text ||
+        latestTab.current.expired
+      )
+        return;
+      if (plan.sql) sql = plan.sql;
+      if (!script && plan.count !== 1)
+        throw new Error(t("Genau ein Statement markieren"));
+      const production = settings.production && !tab.session.readOnly;
+      if (
+        (production || plan.count > 1) &&
+        !window.confirm(
+          settings.environment +
+            " · " +
+            tab.title +
+            " · " +
+            (tab.metadata?.currentSchema || "") +
+            "\n" +
+            plan.count +
+            " Statements · " +
+            t("Skript ausführen") +
+            "?",
+        )
+      )
+        return;
       const session = await api<Row>("/sql/" + id + "/execute", {
+        single: !script,
+        confirmed: production,
         sql,
         requestId: crypto.randomUUID().replaceAll("-", ""),
         timeout: queryTimeout,
@@ -294,6 +386,7 @@ export default function SqlWorkspace({ source }: { source?: string }) {
         previewRows: 200,
       });
       update(id, { session });
+      if (!settings.sqlHistory) return;
       const next = {
         ...prefsRef.current,
         history: [
@@ -307,10 +400,13 @@ export default function SqlWorkspace({ source }: { source?: string }) {
         (e as Error).message +
           " Bei einem Verbindungsfehler den Sitzungsstatus prüfen, bevor du die Abfrage erneut startest.",
       );
+    } finally {
+      submittingRef.current = false;
+      setSubmitting(false);
     }
   }
   async function control(kind: string, input: Row = {}) {
-    if (!tab) return;
+    if (!tab || tab.expired) return;
     setError("");
     try {
       const session = await api<Row>("/sql/" + tab.id + "/" + kind, input);
@@ -328,7 +424,12 @@ export default function SqlWorkspace({ source }: { source?: string }) {
     }
   }
   async function closeTab(current: SqlTab) {
-    await api("/sql/" + current.id, {}, "DELETE");
+    if (!current.expired)
+      try {
+        await api("/sql/" + current.id, {}, "DELETE");
+      } catch (e) {
+        if (!(e instanceof ApiError && e.status === 410)) throw e;
+      }
     completionColumns.current.clear();
     completionGeneration.current++;
     setTabs((previous) => previous.filter((t) => t.id !== current.id));
@@ -398,7 +499,11 @@ export default function SqlWorkspace({ source }: { source?: string }) {
         description={t("Ein Tab, eine Verbindung, eine explizite Transaktion.")}
         actions={
           <>
-            <button className="button" onClick={() => setLibrary("history")}>
+            <button
+              className="button"
+              disabled={!settings.sqlHistory}
+              onClick={() => setLibrary("history")}
+            >
               <History size={15} />
               {t("Verlauf") + " "}
             </button>
@@ -437,8 +542,13 @@ export default function SqlWorkspace({ source }: { source?: string }) {
           {t("Verbinden") + " "}
         </button>
         <span className="muted">{tabs.length} / 4 Tabs</span>
+        <span className="muted">
+          {settings.sqlHistory
+            ? t("Verlauf enthält SQL-Texte")
+            : t("Verlauf deaktiviert")}
+        </span>
       </div>
-      <p className="connection-help">
+      <p className="connection-help" hidden={!!tabs.length}>
         {t(
           "Datenquelle auswählen und verbinden: Jeder Tab erhält eine eigene Verbindung mit ausgeschaltetem Autocommit. Commit bestätigt Änderungen, Rollback verwirft sie für diesen Tab.",
         )}
@@ -468,6 +578,7 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                   }}
                 >
                   <Database size={13} />
+                  {item.expired ? "× " : ""}
                   {item.title} <span>{index + 1}</span>
                   {item.session.transactionOpen && (
                     <i className="transaction-dot" />
@@ -476,7 +587,8 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                 <button
                   aria-label={t("SQL-Tab schließen")}
                   onClick={() =>
-                    item.session.transactionOpen || busy(item)
+                    !item.expired &&
+                    (item.session.transactionOpen || busy(item))
                       ? setConfirm({ kind: "close", tab: item })
                       : void closeTab(item).catch((e) => setError(e.message))
                   }
@@ -488,10 +600,56 @@ export default function SqlWorkspace({ source }: { source?: string }) {
           </div>
           {tab && (
             <>
+              {tab.expired && (
+                <div className="sql-warning">
+                  {t("Sitzung abgelaufen.")} {tab.reason} ·{" "}
+                  <button
+                    className="button"
+                    disabled={connecting}
+                    onClick={() => connect(tab.session.source, tab)}
+                  >
+                    {t("Verbinden")}
+                  </button>
+                </div>
+              )}
               <div className="sql-status">
+                <strong className={settings.production ? "danger-text" : ""}>
+                  {settings.environment} ·{" "}
+                  {
+                    sources.data?.find((s) => s.id === tab.session.source)
+                      ?.application
+                  }{" "}
+                  · {tab.title} · {tab.metadata?.currentSchema || "—"}
+                </strong>
+                {!tab.expired && !busy(tab) && tab.session.idleDeadline && (
+                  <span
+                    className={
+                      Math.min(
+                        tab.session.idleDeadline,
+                        tab.session.transactionDeadline || Infinity,
+                      ) -
+                        now <
+                      60000
+                        ? "warning-text"
+                        : ""
+                    }
+                    title={t("Timeout")}
+                  >
+                    ⏱{" "}
+                    {duration(
+                      Math.max(
+                        0,
+                        Math.min(
+                          tab.session.idleDeadline,
+                          tab.session.transactionDeadline || Infinity,
+                        ) - now,
+                      ),
+                    )}
+                  </span>
+                )}
                 <span className="connection-status">
                   <i />
-                  {tab.session.product}
+                  {tab.expired ? t("Sitzung abgelaufen.") : tab.session.product}
                 </span>
                 <span>
                   {tab.session.readOnly ? (
@@ -517,9 +675,11 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                 </span>
                 <span>
                   {tab.session.transactionOpen
-                    ? "Transaktion offen seit " +
-                      new Date(tab.session.transactionSince).toLocaleTimeString(
-                        "de-DE",
+                    ? tr(
+                        "Transaktion offen seit {0}",
+                        new Date(
+                          tab.session.transactionSince,
+                        ).toLocaleTimeString(locale()),
                       )
                     : t("Keine offene Transaktion")}
                 </span>
@@ -708,28 +868,33 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                   </div>
                 </aside>
                 <div className="editor-results">
-                  <div className="workspace-section-head">
-                    <h3>{t("SQL ausführen & Transaktionen")}</h3>
+                  <details className="workspace-section-head">
+                    <summary>{t("SQL ausführen & Transaktionen")}</summary>
+
                     <p>
                       {t(
                         "Mehrere Befehle durch Semikolon trennen. „Skript ausführen“ verarbeitet den gesamten Editor. Solange Autocommit aus ist, bleiben Änderungen bis Commit oder Rollback offen.",
                       )}
                     </p>
-                  </div>
+                  </details>
                   <div className="editor-toolbar">
                     <div>
                       <button
                         className="button primary small"
-                        disabled={busy(tab) || tab.session.requiresRollback}
+                        disabled={
+                          busy(tab) ||
+                          submitting ||
+                          tab.session.requiresRollback
+                        }
                         title={t("Gesamtes Skript · Strg+Umschalt+Enter")}
-                        onClick={() => execute(tab.text)}
+                        onClick={() => execute(tab.text, undefined, true)}
                       >
                         <Play size={14} />
                         {t("Skript ausführen") + " "}
                       </button>
                       <button
                         className="button small"
-                        disabled={!busy(tab)}
+                        disabled={tab.expired || !busy(tab)}
                         onClick={async () => {
                           try {
                             await api("/sql/" + tab.id + "/cancel", {});
@@ -773,7 +938,7 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                       <button
                         className="icon-button"
                         title={t("SQL formatieren")}
-                        onClick={() => {
+                        onClick={async () => {
                           try {
                             const dialect =
                               (
@@ -786,7 +951,10 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                                 } as Row
                               )[tab.session.dialect] || "sql";
                             update(tab.id, {
-                              text: formatSql(tab.text, { language: dialect }),
+                              text: (await import("sql-formatter")).format(
+                                tab.text,
+                                { language: dialect },
+                              ),
                             });
                           } catch (e) {
                             notify((e as Error).message, "error");
@@ -832,7 +1000,7 @@ export default function SqlWorkspace({ source }: { source?: string }) {
                     }}
                     onChange={(text) => update(tab.id, { text })}
                     onExecute={execute}
-                    onExecuteAll={() => execute(tab.text)}
+                    onExecuteAll={() => execute(tab.text, undefined, true)}
                   />
                   <div className="editor-foot">
                     <span>
@@ -1259,268 +1427,5 @@ export default function SqlWorkspace({ source }: { source?: string }) {
         </Modal>
       )}
     </>
-  );
-}
-function ResultGrid({ tab, result }: { tab: SqlTab; result: Row }) {
-  const [rows, setRows] = useState<any[][]>(result.rows || []),
-    [offset, setOffset] = useState(0),
-    [loading, setLoading] = useState(false),
-    [error, setError] = useState(""),
-    [cell, setCell] = useState<string | null>(null);
-  const limit = 200;
-  async function page(next: number) {
-    setLoading(true);
-    try {
-      const data = await api<Row>(
-        "/sql/" +
-          tab.id +
-          "/results/" +
-          result.id +
-          "?" +
-          new URLSearchParams({ offset: String(next), limit: String(limit) }),
-      );
-      setRows(data.rows);
-      setOffset(next);
-      setError("");
-    } catch (e) {
-      setError((e as Error).message);
-    } finally {
-      setLoading(false);
-    }
-  }
-  useEffect(() => {
-    if (!rows.length && result.rowCount > 0) void page(0);
-  }, [result.id]);
-  return (
-    <>
-      <ErrorBox error={error} />
-      {result.truncated && (
-        <div className="sql-warning">
-          {t("Ergebnis begrenzt:") + " "}
-          {formatNumber(result.rowCount)}{" "}
-          {t(
-            "Zeilen gespeichert. Für weitere Daten das Abfragelimit oder die Abfrage anpassen.",
-          ) + " "}
-        </div>
-      )}
-      {result.cellTruncated && (
-        <div className="sql-warning">
-          {t(
-            "Mindestens ein Zellwert wurde am konfigurierten Größenlimit abgeschnitten. Dies gilt auch für den CSV-Export.",
-          ) + " "}
-        </div>
-      )}
-      <div className="result-grid table-scroll">
-        <table>
-          <thead>
-            <tr>
-              <th>#</th>
-              {result.columns.map((col: Row, i: number) => (
-                <th key={i}>
-                  <strong>{col.name}</strong>
-                  <small>{col.type}</small>
-                </th>
-              ))}
-            </tr>
-          </thead>
-          <tbody>
-            {rows.map((row, index) => (
-              <tr key={index}>
-                <td className="row-number">{offset + index + 1}</td>
-                {row.map((value, i) => (
-                  <td
-                    key={i}
-                    className={value === null ? "null-value" : ""}
-                    onDoubleClick={() =>
-                      setCell(value === null ? "NULL" : String(value))
-                    }
-                    title={value === null ? t("NULL") : String(value)}
-                  >
-                    {value === null ? t("NULL") : String(value)}
-                  </td>
-                ))}
-              </tr>
-            ))}
-          </tbody>
-        </table>
-        {!rows.length && (
-          <div className="zero-rows">{t("Abfrage erfolgreich · 0 Zeilen")}</div>
-        )}
-      </div>
-      <div className="result-footer">
-        <span>
-          {formatNumber(result.rowCount)} {t("Zeilen ·") + " "}
-          {result.columns.length} {t("Spalten ·") + " "}
-          {formatBytes(result.bytes)}
-        </span>
-        <div>
-          <button
-            className="icon-button"
-            disabled={loading || offset === 0}
-            onClick={() => page(Math.max(0, offset - limit))}
-            aria-label={t("Vorherige Ergebnisse")}
-          >
-            <ChevronLeft size={16} />
-          </button>
-          <span>
-            {offset + Math.min(1, result.rowCount)}–
-            {Math.min(offset + rows.length, result.rowCount)}
-          </span>
-          <button
-            className="icon-button"
-            disabled={loading || offset + rows.length >= result.rowCount}
-            onClick={() => page(offset + rows.length)}
-            aria-label={t("Weitere Ergebnisse")}
-          >
-            <ChevronRight size={16} />
-          </button>
-        </div>
-      </div>
-      {cell !== null && (
-        <Modal title={t("Zellinhalt")} onClose={() => setCell(null)} wide>
-          <Code value={cell} />
-          <div className="modal-actions">
-            <button
-              className="button"
-              onClick={() => navigator.clipboard.writeText(cell)}
-            >
-              {t("Kopieren") + " "}
-            </button>
-          </div>
-        </Modal>
-      )}
-    </>
-  );
-}
-function CsvModal({
-  tab,
-  result,
-  onClose,
-}: {
-  tab: SqlTab;
-  result: Row;
-  onClose: () => void;
-}) {
-  const [separator, setSeparator] = useState(";"),
-    [encoding, setEncoding] = useState("UTF-8"),
-    [bom, setBom] = useState(true),
-    [header, setHeader] = useState(true),
-    [safe, setSafe] = useState(true),
-    [nullText, setNullText] = useState(""),
-    [scope, setScope] = useState("all"),
-    [datePattern, setDatePattern] = useState(""),
-    [timestampPattern, setTimestampPattern] = useState("");
-  const href = url("/sql/" + tab.id + "/results/" + result.id + "/csv", {
-    separator,
-    encoding,
-    bom,
-    header,
-    safe,
-    null: nullText,
-    scope,
-    datePattern,
-    timestampPattern,
-  });
-  return (
-    <Modal title={t("Ergebnis als CSV exportieren")} onClose={onClose}>
-      <div className="form-grid two">
-        <label>
-          {t("Umfang") + " "}
-          <select value={scope} onChange={(e) => setScope(e.target.value)}>
-            <option value="all">
-              {t("Alle gespeicherten Zeilen (")}
-              {result.rowCount})
-            </option>
-            <option value="preview">
-              {t("Erste Ergebnisvorschau (") + " "}
-              {result.previewCount ?? result.rows.length})
-            </option>
-          </select>
-        </label>
-        <label>
-          {t("Trennzeichen") + " "}
-          <select
-            value={separator}
-            onChange={(e) => setSeparator(e.target.value)}
-          >
-            <option value=";">{t("Semikolon")}</option>
-            <option value=",">{t("Komma")}</option>
-            <option value={"\t"}>{t("Tabulator")}</option>
-            <option value="|">{t("Pipe")}</option>
-          </select>
-        </label>
-        <label>
-          {t("Zeichensatz") + " "}
-          <select
-            value={encoding}
-            onChange={(e) => setEncoding(e.target.value)}
-          >
-            <option>{t("UTF-8")}</option>
-            <option>{t("UTF-16LE")}</option>
-            <option>{t("windows-1252")}</option>
-          </select>
-        </label>
-        <label>
-          {t("NULL-Darstellung") + " "}
-          <input
-            value={nullText}
-            onChange={(e) => setNullText(e.target.value)}
-            placeholder={t("Leer")}
-          />
-        </label>
-        <label>
-          {t("Datumsformat") + " "}
-          <input
-            value={datePattern}
-            onChange={(e) => setDatePattern(e.target.value)}
-            placeholder={t("Original (z. B. dd.MM.yyyy)")}
-          />
-        </label>
-        <label>
-          {t("Zeitstempelformat") + " "}
-          <input
-            value={timestampPattern}
-            onChange={(e) => setTimestampPattern(e.target.value)}
-            placeholder={t("Original (z. B. dd.MM.yyyy HH:mm:ss)")}
-          />
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={header}
-            onChange={(e) => setHeader(e.target.checked)}
-          />
-          {t("Spaltennamen") + " "}
-        </label>
-        <label className="check">
-          <input
-            type="checkbox"
-            checked={bom}
-            onChange={(e) => setBom(e.target.checked)}
-          />
-          {t("Byte Order Mark") + " "}
-        </label>
-        <label className="check full">
-          <input
-            type="checkbox"
-            checked={safe}
-            onChange={(e) => setSafe(e.target.checked)}
-          />
-          {t("Formelanfänge für Tabellenkalkulationen entschärfen") + " "}
-        </label>
-      </div>
-      <p className="modal-description">
-        {t(
-          "Der Export verwendet das gespeicherte Ergebnis. Die SQL-Abfrage wird dafür nicht erneut ausgeführt.",
-        ) + " "}
-        {result.truncated ? t(" Das Ergebnis ist begrenzt.") : ""}
-      </p>
-      <div className="modal-actions">
-        <a className="button primary" href={href} download="jerry-result.csv">
-          <Download size={15} />
-          {t("CSV herunterladen") + " "}
-        </a>
-      </div>
-    </Modal>
   );
 }

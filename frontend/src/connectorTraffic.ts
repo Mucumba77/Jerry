@@ -18,6 +18,11 @@ export function connectorTraffic(points: Row[], objectName: string) {
     time: number;
     uploadRate: number | null;
     downloadRate: number | null;
+    sampleSeconds?: number;
+    downloadMin?: number;
+    downloadMax?: number;
+    uploadMin?: number;
+    uploadMax?: number;
   }[] = [];
   const valid = (value: unknown): value is number =>
     typeof value === "number" && Number.isFinite(value) && value >= 0;
@@ -27,6 +32,13 @@ export function connectorTraffic(points: Row[], objectName: string) {
     );
     const rate = {
       time: point.time,
+      downloadMin: connector?.bytesSentRateMin,
+      downloadMax: connector?.bytesSentRateMax,
+      uploadMin: connector?.bytesReceivedRateMin,
+      uploadMax: connector?.bytesReceivedRateMax,
+      sampleSeconds: point.sampleSeconds,
+      aggregation: point.aggregation,
+      gap: point.gap,
       uploadRate: null as number | null,
       downloadRate: null as number | null,
     };
@@ -67,8 +79,16 @@ export function connectorTraffic(points: Row[], objectName: string) {
         seconds += elapsed;
         rate.uploadRate = received / elapsed;
         rate.downloadRate = sent / elapsed;
-        uploadPeak = Math.max(uploadPeak ?? 0, rate.uploadRate);
-        downloadPeak = Math.max(downloadPeak ?? 0, rate.downloadRate);
+        uploadPeak = Math.max(
+          uploadPeak ?? 0,
+          rate.uploadRate,
+          rate.uploadMax ?? 0,
+        );
+        downloadPeak = Math.max(
+          downloadPeak ?? 0,
+          rate.downloadRate,
+          rate.downloadMax ?? 0,
+        );
         intervals++;
       }
     }

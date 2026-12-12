@@ -1,7 +1,6 @@
 package de.mucumba.jerry.core;
 
 import com.fasterxml.jackson.core.type.TypeReference;
-import java.io.BufferedReader;
 import java.io.IOException;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
@@ -41,29 +40,7 @@ public final class MetricStore {
     write(directory.resolve("raw-" + hour + ".jsonl"), data);
     long current = time / 60000;
     if (minute != current && !bucket.isEmpty()) {
-      Map<String, Object> summary = new java.util.LinkedHashMap<>(bucket.get(bucket.size() - 1));
-      double sum = 0, min = Double.MAX_VALUE, max = 0;
-      for (Map<String, Object> sample : bucket) {
-        @SuppressWarnings("unchecked")
-        Map<String, Object> heap = (Map<String, Object>) sample.get("heap");
-        double used = ((Number) heap.get("used")).doubleValue();
-        sum += used;
-        min = Math.min(min, used);
-        max = Math.max(max, used);
-      }
-      summary.put(
-          "aggregation",
-          Json.map(
-              "samples",
-              bucket.size(),
-              "heapUsedMin",
-              min,
-              "heapUsedMax",
-              max,
-              "heapUsedAverage",
-              sum / bucket.size(),
-              "resolutionMs",
-              60000));
+      Map<String, Object> summary = MetricRollup.merge(bucket, 60000L);
       String day =
           DateTimeFormatter.ISO_LOCAL_DATE
               .withZone(ZoneOffset.UTC)
@@ -87,8 +64,116 @@ public final class MetricStore {
         StandardOpenOption.APPEND);
   }
 
-  /** Returns chronological samples in the requested interval, bounded by the point limit. */
+  private final MetricReader reader = new MetricReader();
+  private final Object cacheLock = new Object();
+  private final java.util.LinkedHashMap<String, byte[]> cache =
+      new java.util.LinkedHashMap<>(32, .75f, true);
+  private int cacheBytes;
+
+  /** Retain compact, immutable ten-minute blocks for completed archives only. */
+  private List<Map<String, Object>> reduced(Path file, long deadline, String view)
+      throws IOException {
+    synchronized (cacheLock) {
+      String key =
+          view
+              + ":"
+              + file.toString()
+              + ":"
+              + Files.size(file)
+              + ":"
+              + Files.getLastModifiedTime(file).toMillis();
+      byte[] cached = cache.get(key);
+      if (cached != null)
+        return Json.MAPPER.readValue(cached, new TypeReference<List<Map<String, Object>>>() {});
+      List<Map<String, Object>> result = new ArrayList<>(), group = new ArrayList<>();
+      reader.scan(
+          file,
+          0,
+          Long.MAX_VALUE,
+          deadline,
+          view,
+          row -> {
+            if (!group.isEmpty()
+                && ((Number) row.get("time")).longValue() / 600000
+                    != ((Number) group.get(0).get("time")).longValue() / 600000) {
+              result.add(MetricRollup.merge(group, 600000));
+              group.clear();
+            }
+            group.add(row);
+          });
+      if (!group.isEmpty()) result.add(MetricRollup.merge(group, 600000));
+      byte[] bytes = Json.MAPPER.writeValueAsBytes(result);
+      cache.put(key, bytes);
+      cacheBytes += bytes.length;
+      while (cacheBytes > 12 * 1024 * 1024 || cache.size() > 64)
+        cacheBytes -= cache.remove(cache.keySet().iterator().next()).length;
+      return result;
+    }
+  }
+
+  static void check(long deadline) throws IOException {
+    if (System.currentTimeMillis() > deadline)
+      throw new IOException("Historienabfrage überschreitet das Zeitlimit. Zeitraum eingrenzen.");
+  }
+
+  private static final class Window {
+    final List<Map<String, Object>> points = new ArrayList<>(), group = new ArrayList<>();
+    final long from, to, resolution;
+    final int limit;
+    long index = -1;
+
+    Window(long from, long to, long resolution, int limit) {
+      this.from = from;
+      this.to = to;
+      this.resolution = resolution;
+      this.limit = limit;
+    }
+
+    void accept(Map<String, Object> point) {
+      if (point == null) return;
+      long time = ((Number) point.get("time")).longValue();
+      if (time < from || time > to) return;
+      // Preserve the actual first counter observation for transfer deltas.
+      // Assign the other samples to at most limit - 1 buckets.
+      if (points.isEmpty()) {
+        points.add(point);
+        return;
+      }
+      long next = Math.min(limit - 2, (time - from) / resolution);
+      if (index != next) flush();
+      if (group.size() >= 120) {
+        Map<String, Object> partial = MetricRollup.merge(group, resolution);
+        group.clear();
+        group.add(partial);
+      }
+      group.add(point);
+      index = next;
+    }
+
+    void flush() {
+      if (group.isEmpty()) return;
+      if (group.size() == 1) points.add(group.get(0));
+      else {
+        Map<String, Object> merged = MetricRollup.merge(group, resolution);
+        points.add(merged);
+      }
+      group.clear();
+    }
+
+    List<Map<String, Object>> finish() {
+
+      flush();
+      return points;
+    }
+  }
+
   public List<Map<String, Object>> query(long from, long to, int maxPoints) throws IOException {
+    return query(from, to, maxPoints, "all");
+  }
+  /** Project a time series for one view, sharing reduced closed archives across sessions. */
+  public List<Map<String, Object>> query(long from, long to, int maxPoints, String view)
+      throws IOException {
+    if (view == null || MetricReader.fields(view) == null) view = "all";
     maxPoints = Math.max(2, maxPoints);
     boolean raw =
         from
@@ -98,17 +183,16 @@ public final class MetricStore {
     try (Stream<Path> paths = Files.list(directory)) {
       files =
           paths
+              .filter(MetricStore::managed)
               .filter(path -> path.getFileName().toString().startsWith(raw ? "raw-" : "minute-"))
               .sorted()
               .collect(Collectors.toList());
     }
-    List<Map<String, Object>> points = new ArrayList<>();
-    Map<String, Object> lastPoint = null;
-    long lastBucket = Long.MIN_VALUE;
     long resolution =
         Math.max(
             raw ? config.number("monitor.interval.seconds", 10, 1, 60) * 1000L : 60000L,
-            (to - from) / maxPoints);
+            (long) Math.ceil((to - from) / (double) (maxPoints - 1)));
+    Window window = new Window(from, to, resolution, maxPoints);
     long deadline = System.currentTimeMillis() + 15000;
     for (Path file : files) {
       long start;
@@ -129,44 +213,41 @@ public final class MetricStore {
         continue;
       }
       if (start > to || start + (raw ? 3600000L : 86400000L) < from) continue;
-      try (BufferedReader reader = Files.newBufferedReader(file, StandardCharsets.UTF_8)) {
-        String line;
-        while ((line = reader.readLine()) != null) {
-          if (System.currentTimeMillis() > deadline)
-            throw new IOException(
-                "Historienabfrage überschreitet das Zeitlimit. Zeitraum eingrenzen.");
-          Map<String, Object> point;
-          try {
-            point = Json.MAPPER.readValue(line, new TypeReference<Map<String, Object>>() {});
-          } catch (IOException ignored) {
-            continue;
-          }
-          if (!(point.get("time") instanceof Number)) continue;
-          long time = ((Number) point.get("time")).longValue();
-          if (time < from || time > to) continue;
-          lastPoint = point;
-          long index = time / resolution;
-          if (index != lastBucket) {
-            if (points.size() < maxPoints) points.add(point);
-            else points.set(maxPoints - 1, point);
-            lastBucket = index;
-          }
-        }
+      if (!raw
+          && resolution >= 600000
+          && start > from
+          && start + 86400000L <= to
+          && !window.points.isEmpty()) {
+        for (Map<String, Object> row : reduced(file, deadline, view)) window.accept(row);
+        continue;
       }
+      reader.scan(file, from, to, deadline, view, window::accept);
     }
-    if (lastPoint != null && !points.isEmpty()) {
-      if (points.size() == 1 && !points.get(0).get("time").equals(lastPoint.get("time")))
-        points.add(lastPoint);
-      else points.set(points.size() - 1, lastPoint);
+    return window.finish();
+  }
+
+  private static boolean managed(Path file) {
+    String name = file.getFileName().toString();
+    if (!Files.isRegularFile(file, java.nio.file.LinkOption.NOFOLLOW_LINKS)) return false;
+    try {
+      if (name.matches("minute-[0-9]{4}-[0-9]{2}-[0-9]{2}[.]jsonl")) {
+        java.time.LocalDate.parse(name.substring(7, 17));
+        return true;
+      }
+      if (name.matches("raw-[0-9]{4}-[0-9]{2}-[0-9]{2}-[0-9]{2}[.]jsonl")) {
+        java.time.LocalDate.parse(name.substring(4, 14));
+        return Integer.parseInt(name.substring(15, 17)) < 24;
+      }
+    } catch (java.time.DateTimeException ignored) {
     }
-    return points;
+    return false;
   }
 
   private void prune() throws IOException {
     long now = System.currentTimeMillis(), bytes = 0;
     List<Path> remaining = new ArrayList<>();
     try (Stream<Path> paths = Files.list(directory)) {
-      for (Path file : paths.filter(Files::isRegularFile).collect(Collectors.toList())) {
+      for (Path file : paths.filter(MetricStore::managed).collect(Collectors.toList())) {
         boolean raw = file.getFileName().toString().startsWith("raw-");
         long lifetime =
             raw

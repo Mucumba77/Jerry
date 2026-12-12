@@ -51,6 +51,7 @@ function JmxBrowser({ id }: { id: string }) {
             <p className="panel-description">{data.data?.selected}</p>
             <DataTable
               id="app-jmx-attributes"
+              empty={t("Keine Messwerte")}
               rows={data.data?.attributes || []}
               columns={[
                 { key: "name", label: t("Attribut") },
@@ -67,6 +68,11 @@ function JmxBrowser({ id }: { id: string }) {
         ) : (
           <DataTable
             id="app-jmx-beans"
+            empty={
+              data.data?.truncated
+                ? t("Erfassung begrenzt")
+                : t("Keine zugeordneten MBeans")
+            }
             rows={data.data?.beans || []}
             onRow={(row) => setBean(row.id)}
             columns={[

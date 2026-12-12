@@ -2,7 +2,7 @@ import { useContext, useEffect, useId, useRef, useState } from "react";
 import { Download } from "lucide-react";
 import { formatDate, formatNumber } from "./api";
 import type { Row } from "./api";
-import { HistoryContext, PERIODS, periodMilliseconds } from "./history";
+import { HistoryContext, periodMilliseconds } from "./history";
 import { chartCsv, chartSegments, withEpochBreaks } from "./chartData";
 import { locale, t, tr } from "./i18n";
 
@@ -20,8 +20,18 @@ export function Chart({
   exportLabel,
   cursor,
   onCursor,
+  band,
+  extra = [],
+  onPick,
 }: {
   points: Row[];
+  onPick?: (time: number) => void;
+  band?: (point: Row) => [number | undefined, number | undefined];
+  extra?: {
+    label: string;
+    color: string;
+    value: (point: Row) => number | null | undefined;
+  }[];
   value: (point: Row) => number | null | undefined;
   color?: string;
   height?: number;
@@ -61,6 +71,15 @@ export function Chart({
           result != null && Number.isFinite(Number(result))
             ? Number(result)
             : null,
+        low: band?.(point)?.[0],
+        high: band?.(point)?.[1],
+        resolution:
+          point.aggregation?.resolutionMs ??
+          (point.sampleSeconds
+            ? Math.round(point.sampleSeconds * 1000)
+            : undefined),
+        extra: extra.map((s) => s.value(point)),
+        gap: point.gap,
         processStarted: point.processStarted,
         uptime: point.uptime,
       };
@@ -68,9 +87,17 @@ export function Chart({
     .filter((point) => Number.isFinite(point.time));
   const segments = chartSegments(withEpochBreaks(samples), duration / 600);
   const data = segments.flat();
-  const minTime = data[0]?.time ?? 0,
-    maxTime = data[data.length - 1]?.time ?? 0;
-  const max = Math.max(...data.map((point) => point.value!), 1) * 1.15;
+  const minTime = samples[0]?.time ?? 0,
+    maxTime = samples[samples.length - 1]?.time ?? 0;
+  const max =
+    Math.max(
+      ...samples.flatMap((point) => [
+        point.value ?? 0,
+        point.high ?? 0,
+        ...(point.extra || []).map((v) => v ?? 0),
+      ]),
+      1,
+    ) * 1.15;
   const left = 12,
     right = Math.max(left + 30, width - 82),
     bottom = height - 30;
@@ -135,9 +162,18 @@ export function Chart({
     selectTime(data[next].time);
   }
   function exportCsv() {
-    const blob = new Blob([chartCsv(samples, exportLabel || label)], {
-      type: "text/csv;charset=utf-8",
-    });
+    const blob = new Blob(
+      [
+        chartCsv(
+          samples,
+          exportLabel || label,
+          extra.map((s) => s.label),
+        ),
+      ],
+      {
+        type: "text/csv;charset=utf-8",
+      },
+    );
     const address = URL.createObjectURL(blob),
       link = document.createElement("a");
     link.href = address;
@@ -163,21 +199,15 @@ export function Chart({
   return (
     <div className="chart-container">
       <div className="chart-tools">
-        {history && (
-          <label>
-            {t("Zeitraum") + " "}
-            <select
-              aria-label={tr("Zeitraum {0}", label)}
-              value={history.period}
-              onChange={(event) => history.setPeriod(event.target.value)}
-            >
-              {PERIODS.map((item) => (
-                <option key={item.value} value={item.value}>
-                  {t(item.label)}
-                </option>
-              ))}
-            </select>
-          </label>
+        {extra.length > 0 && (
+          <>
+            <strong style={{ color }}>{label}</strong>
+            {extra.map((s) => (
+              <strong style={{ color: s.color }} key={s.label}>
+                {s.label}
+              </strong>
+            ))}
+          </>
         )}
         <button
           className="text-button"
@@ -207,9 +237,15 @@ export function Chart({
                 "{0}. Mit den Pfeiltasten Messpunkte auswählen.",
                 label,
               )}
+              onClick={() => {
+                if (selected) onPick?.(selected.time);
+              }}
               onMouseMove={hover}
               onMouseLeave={() => selectTime(null)}
-              onKeyDown={keyboard}
+              onKeyDown={(e) => {
+                if (e.key === "Enter" && selected) onPick?.(selected.time);
+                else keyboard(e);
+              }}
               onFocus={() => {
                 if (local == null) selectTime(maxTime);
               }}
@@ -241,6 +277,54 @@ export function Chart({
                   </text>
                 </g>
               ))}
+              {band &&
+                segments.map((seg, i) => (
+                  <g key={i} fill={color} fillOpacity={0.18}>
+                    <polygon
+                      points={seg
+                        .concat([...seg].reverse())
+                        .map(
+                          (p, k) =>
+                            x(p.time) +
+                            "," +
+                            y((k < seg.length ? p.high : p.low) ?? p.value!),
+                        )
+                        .join(" ")}
+                    />
+                    {seg.map(
+                      (p) =>
+                        p.high != null &&
+                        p.low != null &&
+                        p.high > p.low && (
+                          <line
+                            key={p.time}
+                            x1={x(p.time)}
+                            x2={x(p.time)}
+                            y1={y(p.high)}
+                            y2={y(p.low)}
+                            stroke={color}
+                            opacity={0.45}
+                          />
+                        ),
+                    )}
+                  </g>
+                ))}
+              {extra.map((s, k) =>
+                chartSegments(
+                  withEpochBreaks(
+                    samples.map((p) => ({ ...p, value: p.extra[k] ?? null })),
+                  ),
+                  duration / 600,
+                ).map((seg, i) => (
+                  <path
+                    key={s.label + i}
+                    d={pathFor(seg)}
+                    stroke={s.color}
+                    strokeWidth={2}
+                    fill="none"
+                  />
+                )),
+              )}
               {segments.map((segment, index) => {
                 const path = pathFor(segment);
                 return (
@@ -306,6 +390,21 @@ export function Chart({
                 {formatDate(selected.time)}
                 <strong>
                   {label}: {format(selected.value!)}
+                  {selected.low != null &&
+                    selected.high != null &&
+                    " (" +
+                      format(selected.low) +
+                      " – " +
+                      format(selected.high) +
+                      ")"}
+                  {extra.map((s, k) => (
+                    <div key={s.label}>
+                      {s.label} ·{" "}
+                      {selected.extra?.[k] != null
+                        ? format(selected.extra[k]!)
+                        : "—"}
+                    </div>
+                  ))}
                 </strong>
               </div>
             )}

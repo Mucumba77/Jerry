@@ -14,30 +14,19 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.nio.file.Paths;
-import java.nio.file.StandardCopyOption;
 import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Base64;
 import java.util.Collections;
 import java.util.Enumeration;
 import java.util.HashMap;
-import java.util.Hashtable;
-import java.util.IdentityHashMap;
 import java.util.LinkedHashMap;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 import java.util.TreeSet;
-import java.util.UUID;
-import java.util.zip.ZipEntry;
-import java.util.zip.ZipInputStream;
-import javax.management.Attribute;
-import javax.management.JMException;
 import javax.management.MBeanServer;
-import javax.management.MalformedObjectNameException;
-import javax.management.ObjectName;
-import javax.naming.InitialContext;
 import javax.servlet.RequestDispatcher;
 import javax.servlet.ServletContext;
 import javax.servlet.http.HttpServletRequest;
@@ -48,51 +37,23 @@ import org.apache.catalina.Container;
 import org.apache.catalina.Context;
 import org.apache.catalina.Engine;
 import org.apache.catalina.Host;
-import org.apache.catalina.Session;
 import org.apache.catalina.Wrapper;
 import org.apache.catalina.connector.Connector;
-import org.apache.catalina.util.ContextName;
 import org.apache.catalina.util.ServerInfo;
-import org.apache.tomcat.util.descriptor.web.ContextResource;
-import org.apache.tomcat.util.descriptor.web.ContextResourceLink;
 import org.apache.tomcat.util.descriptor.web.FilterDef;
 import org.apache.tomcat.util.descriptor.web.FilterMap;
 
 /** Integrates Jerry with the Catalina APIs exposed by the running Tomcat instance. */
 public final class TomcatAdapter implements DataSources, AutoCloseable {
-  static final int POOL_SOURCE_LIMIT = 64;
-  private static final String[] POOL_ATTRIBUTES = {
-    "active", "numActive", "Active", "ActiveConnections", "NumActive",
-    "idle", "numIdle", "Idle", "IdleConnections", "NumIdle",
-    "maxActive", "maxTotal", "MaxActive", "MaxTotal", "MaximumPoolSize",
-    "waitCount", "WaitCount", "ThreadsAwaitingConnection"
-  };
   private final Context self;
   private final Engine engine;
   private final Config config;
   private final Map<Host, RequestMetricsValve> valves = new LinkedHashMap<>();
-  private final Map<String, Source> configured = new LinkedHashMap<>();
-  private final Map<String, java.lang.ref.WeakReference<DataSource>> observedPools =
-      new LinkedHashMap<>();
-  private final Map<DataSource, String> poolIdentities = new java.util.WeakHashMap<>();
   private final MBeanServer mbeans = ManagementFactory.getPlatformMBeanServer();
   private final Map<String, long[]> clusterPrevious = new HashMap<>();
 
-  private static final class Source {
-    String app, name, configuredName;
-    boolean readOnly;
-  }
-
-  private static final class PoolBinding {
-    final String id, name;
-    final ObjectName bean;
-
-    PoolBinding(String scope, String name, ObjectName bean) {
-      id = encode(scope + "\n" + name);
-      this.name = name;
-      this.bean = bean;
-    }
-  }
+  private final TomcatDataSources sources;
+  private final TomcatDeployments deployments;
 
   public TomcatAdapter(Wrapper wrapper, Config config, ApplicationTelemetry telemetry) {
     if (wrapper == null)
@@ -108,19 +69,12 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
         host.getPipeline().addValve(valve);
         valves.put(host, valve);
       }
-    for (String key : config.properties().stringPropertyNames())
-      if (key.startsWith("datasource.") && key.endsWith(".url")) {
-        String name = key.substring(11, key.length() - 4);
-        if (!name.matches("[A-Za-z0-9_-]{1,60}")) continue;
-        Source source = new Source();
-        source.configuredName = name;
-        source.name = name;
-        source.readOnly = config.bool("datasource." + name + ".readOnlyEnforced", false);
-        configured.put("configured:" + name, source);
-      }
+
+    sources = new TomcatDataSources(engine, config, this);
+    deployments = new TomcatDeployments(engine, config, valves.keySet());
   }
 
-  List<Context> contexts() {
+  public List<Context> contexts() {
     List<Context> contexts = new ArrayList<>();
     for (Host host : valves.keySet())
       for (Container child : host.findChildren())
@@ -132,7 +86,7 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
     return encode(context.getParent().getName() + "|" + context.getName());
   }
 
-  private static String encode(String input) {
+  static String encode(String input) {
     return Base64.getUrlEncoder()
         .withoutPadding()
         .encodeToString(input.getBytes(StandardCharsets.UTF_8));
@@ -404,7 +358,7 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
     return "<" + value.getClass().getName() + ">";
   }
 
-  private static Object redact(String key, Object value) {
+  static Object redact(String key, Object value) {
     return key.toLowerCase(Locale.ROOT).matches(".*(password|passwd|secret|token|credential).*")
         ? "••••••"
         : value;
@@ -416,87 +370,11 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
 
   public List<Map<String, Object>> sessions(
       String app, String query, boolean estimate, String selectedSession) {
-    Context context = context(app);
-    List<Map<String, Object>> result = new ArrayList<>();
-    if (context.getManager() == null) return result;
-    for (Session session : context.getManager().findSessions()) {
-      if (selectedSession != null && !selectedSession.equals(session.getId())) continue;
-      if (!session.isValid()) continue;
-      javax.servlet.http.HttpSession http = session.getSession();
-      List<Map<String, Object>> attributes = new ArrayList<>();
-      long estimated = 0;
-      boolean searchable = query == null || query.isEmpty() || session.getId().contains(query);
-      try {
-        long displayedBytes = 0;
-        boolean truncated = false;
-        if (selectedSession != null || estimate || (query != null && !query.isEmpty()))
-          for (String name : Collections.list(http.getAttributeNames())) {
-            Object value = http.getAttribute(name);
-            Object display = selectedSession != null || !searchable ? safeValue(value) : null;
-            if (query != null
-                && (name.contains(query)
-                    || (value instanceof String && ((String) value).contains(query))
-                    || String.valueOf(display).contains(query))) searchable = true;
-            long size = estimate ? estimateSize(value) : -1;
-            if (size > 0) estimated += size;
-            if (selectedSession != null) {
-              displayedBytes += String.valueOf(display).length() * 2L;
-              if (attributes.size() < 500 && displayedBytes < 1024 * 1024)
-                attributes.add(
-                    Json.map(
-                        "name",
-                        name,
-                        "type",
-                        value == null ? null : value.getClass().getName(),
-                        "value",
-                        redact(name, display),
-                        "estimatedBytes",
-                        size < 0 ? null : size));
-              else truncated = true;
-            }
-          }
-        if (searchable)
-          result.add(
-              Json.map(
-                  "id",
-                  session.getId(),
-                  "created",
-                  http.getCreationTime(),
-                  "lastAccessed",
-                  http.getLastAccessedTime(),
-                  "maxInactiveSeconds",
-                  http.getMaxInactiveInterval(),
-                  "lastIp",
-                  session.getNote("de.mucumba.jerry.lastIp"),
-                  "attributes",
-                  attributes,
-                  "attributesTruncated",
-                  truncated,
-                  "estimatedBytes",
-                  estimate ? estimated : null));
-      } catch (IllegalStateException ignored) {
-      }
-      if (result.size() >= 5000) break;
-    }
-    return result;
+    return TomcatSessions.sessions(context(app), query, estimate, selectedSession);
   }
 
-  private static long estimateSize(Object value) {
-    if (value == null) return 0;
-    if (value instanceof String) return 40L + ((String) value).length() * 2L;
-    if (value instanceof byte[]) return 24L + ((byte[]) value).length;
-    if (value instanceof Number || value instanceof Boolean || value instanceof Character)
-      return 24;
-    return -1;
-  }
-
-  public void sessionAction(String app, String sessionId, String attribute) throws IOException {
-    Context context = context(app);
-    Session session = context.getManager().findSession(sessionId);
-    if (session == null || !session.isValid())
-      throw new IllegalArgumentException("Session existiert nicht mehr.");
-    if (attribute == null) session.expire();
-    else session.getSession().removeAttribute(attribute);
+  public void sessionAction(String app, String session, String attribute) throws IOException {
+    TomcatSessions.sessionAction(context(app), session, attribute);
   }
 
   public synchronized void applicationAction(String app, String action) throws Exception {
@@ -514,7 +392,7 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
         context.reload();
         break;
       case "undeploy":
-        undeploy(context);
+        deployments.undeploy(context);
         break;
       case "discard-jsps":
         discardJsps(context);
@@ -524,534 +402,64 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
     }
   }
 
-  private void undeploy(Context context) throws Exception {
-    ObjectName name =
-        new ObjectName(
-            engine.getName()
-                + ":type=Deployer,host="
-                + ObjectName.quote(context.getParent().getName()));
-    if (!mbeans.isRegistered(name))
-      name =
-          new ObjectName(engine.getName() + ":type=Deployer,host=" + context.getParent().getName());
-    if (!mbeans.isRegistered(name))
-      throw new IllegalStateException("Tomcat HostConfig-Deployer ist nicht verfügbar.");
-    Host host = (Host) context.getParent();
-    ContextName contextName = new ContextName(context.getName(), false);
-    Path appBase = appBase(host), war = appBase.resolve(contextName.getBaseName() + ".war");
-    Path unpacked = appBase.resolve(contextName.getBaseName());
-    Path configBase = configBase(host),
-        descriptor = configBase.resolve(contextName.getBaseName() + ".xml");
-    if (Files.exists(war)) Files.delete(war);
-    if (Files.exists(descriptor)) Files.delete(descriptor);
-    if (Files.exists(unpacked)
-        && unpacked.toRealPath().startsWith(appBase.toRealPath())
-        && !Files.isSymbolicLink(unpacked)) deleteTree(unpacked, appBase);
-    mbeans.invoke(
-        name, "check", new Object[] {context.getName()}, new String[] {"java.lang.String"});
-    if (host.findChild(context.getName()) != null) {
-      context.stop();
-      context.destroy();
-      host.removeChild(context);
-    }
-  }
-
-  private Path appBase(Host host) {
-    Path path = Paths.get(host.getAppBase());
-    return (path.isAbsolute() ? path : Paths.get(System.getProperty("catalina.base")).resolve(path))
-        .toAbsolutePath()
-        .normalize();
-  }
-
-  private Path configBase(Host host) {
-    return Paths.get(System.getProperty("catalina.base"), "conf", engine.getName(), host.getName())
-        .toAbsolutePath()
-        .normalize();
-  }
-
   public synchronized Map<String, Object> deploy(
-      String hostName, String path, String version, InputStream input) throws Exception {
-    Host host = null;
-    for (Host candidate : valves.keySet())
-      if (candidate.getName().equals(hostName)) host = candidate;
-    if (host == null) throw new IllegalArgumentException("Unbekannter Host.");
-    if (!path.matches("(?:/[A-Za-z0-9_-]+)*")
-        || path.length() > 160
-        || !version.matches("[A-Za-z0-9._-]{0,40}"))
-      throw new IllegalArgumentException("Ungültiger Context-Pfad oder Version.");
-    ContextName contextName = new ContextName(path, version);
-    if (host.findChild(contextName.getName()) != null)
-      throw new IllegalStateException(
-          "Anwendung existiert bereits. Zum Ersetzen zuerst explizit undeployen.");
-    Path base = appBase(host);
-    Files.createDirectories(base);
-    Path war = base.resolve(contextName.getBaseName() + ".war");
-    if (!war.normalize().startsWith(base) || Files.exists(war))
-      throw new IllegalArgumentException("Deployment-Ziel existiert bereits oder ist ungültig.");
-    Path staging = config.dataDirectory.resolve("deploy");
-    Files.createDirectories(staging);
-    Path temporary = staging.resolve(UUID.randomUUID().toString() + ".war");
-    try {
-      long maximum = config.number("deployment.war.mb", 256, 1, 2048) * 1024L * 1024, count = 0;
-      try (java.io.OutputStream out = Files.newOutputStream(temporary)) {
-        byte[] bytes = new byte[65536];
-        int read;
-        while ((read = input.read(bytes)) != -1) {
-          count += read;
-          if (count > maximum) throw new IOException("WAR überschreitet das Uploadlimit.");
-          out.write(bytes, 0, read);
-        }
-      }
-      int entries = 0;
-      long expanded = 0;
-      try (ZipInputStream zip = new ZipInputStream(Files.newInputStream(temporary))) {
-        ZipEntry entry;
-        byte[] bytes = new byte[65536];
-        while ((entry = zip.getNextEntry()) != null) {
-          entries++;
-          String name = entry.getName().replace('\\', '/');
-          if (name.startsWith("/")
-              || name.contains(":")
-              || Arrays.asList(name.split("/")).contains(".."))
-            throw new IOException("Unsicherer Pfad in der WAR-Datei.");
-          int read;
-          while ((read = zip.read(bytes)) != -1) {
-            expanded += read;
-            if (expanded > maximum * 10L || entries > 100000)
-              throw new IOException("Entpacklimit der WAR überschritten.");
-          }
-        }
-      }
-      if (entries == 0) throw new IOException("Keine gültige WAR-/ZIP-Datei.");
-      try {
-        Files.move(temporary, war, StandardCopyOption.ATOMIC_MOVE);
-      } catch (java.nio.file.AtomicMoveNotSupportedException exception) {
-        Files.copy(temporary, war);
-        Files.delete(temporary);
-      }
-      ObjectName deployer =
-          new ObjectName(engine.getName() + ":type=Deployer,host=" + host.getName());
-      if (mbeans.isRegistered(deployer))
-        mbeans.invoke(
-            deployer,
-            "check",
-            new Object[] {contextName.getName()},
-            new String[] {"java.lang.String"});
-      else
-        throw new IllegalStateException(
-            "WAR wurde abgelegt, aber der HostConfig-Deployer ist nicht verfügbar.");
-      return Json.map(
-          "host", hostName, "path", path, "version", version, "bytes", count, "state", "DEPLOYED");
-    } finally {
-      Files.deleteIfExists(temporary);
-    }
+      String host, String path, String version, InputStream input) throws Exception {
+    return deployments.deploy(host, path, version, input);
   }
 
   public List<Map<String, Object>> hosts() {
-    List<Map<String, Object>> result = new ArrayList<>();
-    for (Host host : valves.keySet())
-      result.add(
-          Json.map(
-              "name",
-              host.getName(),
-              "autoDeploy",
-              host.getAutoDeploy(),
-              "appBase",
-              appBase(host).toString()));
-    return result;
+    return deployments.hosts();
   }
 
   public List<Map<String, Object>> deploymentDescriptors() throws IOException {
-    List<Map<String, Object>> result = new ArrayList<>();
-    for (Host host : valves.keySet()) {
-      Path base = configBase(host);
-      if (!Files.isDirectory(base)) continue;
-      try (java.nio.file.DirectoryStream<Path> files = Files.newDirectoryStream(base, "*.xml")) {
-        for (Path file : files) {
-          if (Files.isSymbolicLink(file) || !Files.isRegularFile(file)) continue;
-          ContextName name = new ContextName(file.getFileName().toString(), true);
-          result.add(
-              Json.map(
-                  "host",
-                  host.getName(),
-                  "filename",
-                  file.getFileName().toString(),
-                  "path",
-                  name.getPath(),
-                  "version",
-                  name.getVersion(),
-                  "deployed",
-                  host.findChild(name.getName()) != null));
-        }
-      }
-    }
-    return result;
+    return deployments.deploymentDescriptors();
   }
 
-  public synchronized void deployDescriptor(String hostName, String filename) throws Exception {
-    if (!filename.matches("[A-Za-z0-9_#.-]+\\.xml"))
-      throw new IllegalArgumentException("Ungültiger Deskriptor-Dateiname.");
-    for (Host host : valves.keySet())
-      if (host.getName().equals(hostName)) {
-        Path base = configBase(host), file = base.resolve(filename);
-        if (!Files.isRegularFile(file)
-            || Files.isSymbolicLink(file)
-            || !file.toRealPath().startsWith(base.toRealPath()))
-          throw new IllegalArgumentException("Context-Deskriptor existiert nicht.");
-        ContextName context = new ContextName(filename, true);
-        if (host.findChild(context.getName()) != null)
-          throw new IllegalStateException("Context ist bereits bereitgestellt.");
-        mbeans.invoke(
-            new ObjectName(engine.getName() + ":type=Deployer,host=" + hostName),
-            "check",
-            new Object[] {context.getName()},
-            new String[] {"java.lang.String"});
-        return;
-      }
-    throw new IllegalArgumentException("Unbekannter Host.");
+  public synchronized String deployDescriptor(String host, String file) throws Exception {
+    return deployments.deployDescriptor(host, file);
   }
 
   @Override
   public List<Map<String, Object>> list() throws Exception {
-    List<Map<String, Object>> result = new ArrayList<>();
-    for (Context context : contexts()) {
-      for (ContextResource resource : context.getNamingResources().findResources())
-        if (isDataSource(resource.getType()))
-          result.add(
-              sourceRow(
-                  id(context),
-                  resource.getName(),
-                  context.getName(),
-                  resource.getType(),
-                  resource.getProperty("url")));
-      for (ContextResourceLink resource : context.getNamingResources().findResourceLinks())
-        if (isDataSource(resource.getType()))
-          result.add(
-              sourceRow(
-                  id(context), resource.getName(), context.getName(), resource.getType(), null));
-    }
-    for (ContextResource resource :
-        engine.getService().getServer().getGlobalNamingResources().findResources())
-      if (isDataSource(resource.getType()))
-        result.add(
-            sourceRow(
-                "global",
-                resource.getName(),
-                "Global",
-                resource.getType(),
-                resource.getProperty("url")));
-    for (Map.Entry<String, Source> entry : configured.entrySet()) {
-      Source source = entry.getValue();
-      result.add(
-          Json.map(
-              "id",
-              entry.getKey(),
-              "name",
-              source.name,
-              "application",
-              "Jerry-Konfiguration",
-              "type",
-              "JDBC",
-              "url",
-              maskUrl(config.get("datasource." + source.name + ".url", "")),
-              "readOnlyEnforced",
-              source.readOnly));
-    }
-    return result;
-  }
-
-  private static boolean isDataSource(String type) {
-    return "javax.sql.DataSource".equals(type) || "javax.sql.XADataSource".equals(type);
-  }
-
-  private Map<String, Object> sourceRow(
-      String app, String name, String application, String type, Object url) {
-    return Json.map(
-        "id",
-        encode(app + "\n" + name),
-        "name",
-        name,
-        "application",
-        application,
-        "type",
-        type,
-        "url",
-        url == null ? null : maskUrl(String.valueOf(url)),
-        "readOnlyEnforced",
-        false);
-  }
-
-  private static String maskUrl(String input) {
-    return input
-        .replaceAll(
-            "(?i)(password|passwd|pwd|user|username|token|accessToken|secret)=([^;&? ]*)", "$1=***")
-        .replaceAll("//[^/@:]+:[^/@]+@", "//***@")
-        .replaceAll("(?i)(jdbc:oracle:thin:)[^@]+@", "$1***@");
+    return sources.list();
   }
 
   @Override
   public DataSource resolve(String id) throws Exception {
-    Source configuredSource = configured.get(id);
-    if (configuredSource != null) return new ConfiguredDataSource(config, configuredSource.name);
-    // The request supplies only an identifier. Resolve the lookup name from the current
-    // container configuration, never by decoding a caller-controlled name for JNDI.
-    Object value = null;
-    boolean registered = false;
-    for (ContextResource resource :
-        engine.getService().getServer().getGlobalNamingResources().findResources()) {
-      if (isDataSource(resource.getType()) && id.equals(encode("global\n" + resource.getName()))) {
-        value =
-            engine
-                .getService()
-                .getServer()
-                .getGlobalNamingContext()
-                .lookup(localJndiName(resource.getName()));
-        registered = true;
-        break;
-      }
-    }
-    if (!registered) {
-      for (Context context : contexts()) {
-        String application = id(context);
-        for (ContextResource resource : context.getNamingResources().findResources()) {
-          if (isDataSource(resource.getType())
-              && id.equals(encode(application + "\n" + resource.getName()))) {
-            value = lookupApplicationDataSource(context, resource.getName());
-            registered = true;
-            break;
-          }
-        }
-        if (!registered) {
-          for (ContextResourceLink link : context.getNamingResources().findResourceLinks()) {
-            if (isDataSource(link.getType())
-                && id.equals(encode(application + "\n" + link.getName()))) {
-              value = lookupApplicationDataSource(context, link.getName());
-              registered = true;
-              break;
-            }
-          }
-        }
-        if (registered) break;
-      }
-    }
-    if (!registered) throw new IllegalArgumentException("Datenquelle existiert nicht mehr.");
-    if (!(value instanceof DataSource))
-      throw new IllegalArgumentException(
-          "Diese Ressource ist keine lokale JDBC-Datenquelle. XA-Transaktionen sind im SQL-Client nicht vorgesehen.");
-    DataSource source = (DataSource) value;
-    synchronized (observedPools) {
-      observedPools.entrySet().removeIf(entry -> entry.getValue().get() == null);
-      if (observedPools.size() < POOL_SOURCE_LIMIT || observedPools.containsKey(id)) {
-        observedPools.put(id, new java.lang.ref.WeakReference<>(source));
-        if (!poolIdentities.containsKey(source))
-          poolIdentities.put(source, UUID.randomUUID().toString());
-      }
-    }
-    return source;
+    return sources.resolve(id);
   }
 
-  private Object lookupApplicationDataSource(Context context, String name) throws Exception {
-    String localName = localJndiName(name);
-    ClassLoader previous = ContextBinding.bind(context);
-    try {
-      return new InitialContext().lookup("java:comp/env/" + localName);
-    } finally {
-      ContextBinding.unbind(context, previous);
-    }
-  }
-
-  /** Reject URL-style and traversal names before resolving a registered local resource. */
   static String localJndiName(String name) {
-    if (name == null || name.isEmpty() || name.indexOf(':') >= 0 || name.indexOf('\\') >= 0) {
-      throw new IllegalArgumentException("Ungültiger lokaler JNDI-Name.");
-    }
-    for (String segment : name.split("/", -1)) {
-      if (segment.isEmpty() || ".".equals(segment) || "..".equals(segment))
-        throw new IllegalArgumentException("Ungültiger lokaler JNDI-Name.");
-      for (int i = 0; i < segment.length(); i++) {
-        if (Character.isISOControl(segment.charAt(i)))
-          throw new IllegalArgumentException("Ungültiger lokaler JNDI-Name.");
-      }
-    }
-    return name;
+    return TomcatDataSources.localJndiName(name);
   }
 
   @Override
   public boolean enforcedReadOnly(String id) {
-    Source source = configured.get(id);
-    return source != null && source.readOnly;
+    return sources.enforcedReadOnly(id);
   }
 
   public Map<String, Object> pool(String id) throws Exception {
-    DataSource source = resolve(id);
-    return poolValues(source);
+    return sources.pool(id);
   }
 
-  private Map<String, Object> poolValues(DataSource source) {
-    Object target = source;
-    Object hikari = invokeOptional(source, "getHikariPoolMXBean");
-    if (hikari != null) target = hikari;
-    return Json.map(
-        "className",
-        source.getClass().getName(),
-        "active",
-        first(
-            target,
-            "getActiveConnections",
-            "getNumActive",
-            "getActive",
-            "getNumBusyConnectionsDefaultUser"),
-        "idle",
-        first(
-            target,
-            "getIdleConnections",
-            "getNumIdle",
-            "getIdle",
-            "getNumIdleConnectionsDefaultUser"),
-        "max",
-        first(source, "getMaximumPoolSize", "getMaxTotal", "getMaxActive", "getMaxPoolSize"),
-        "waiting",
-        first(
-            target,
-            "getThreadsAwaitingConnection",
-            "getWaitCount",
-            "getNumThreadsAwaitingCheckoutDefaultUser",
-            "getPendingRequestsCount"));
-  }
-
-  /** Samples registered pool counters and already resolved sources without using JNDI. */
   public List<Map<String, Object>> poolMetrics() {
-    List<PoolBinding> bindings = poolBindings();
-    Map<String, DataSource> sources = new LinkedHashMap<>();
-    synchronized (observedPools) {
-      observedPools.entrySet().removeIf(entry -> entry.getValue().get() == null);
-      for (Map.Entry<String, java.lang.ref.WeakReference<DataSource>> entry :
-          observedPools.entrySet()) {
-        DataSource source = entry.getValue().get();
-        if (source != null) sources.put(entry.getKey(), source);
-      }
-    }
-    Map<ObjectName, DataSource> knownPools = new HashMap<>();
-    for (PoolBinding binding : bindings) {
-      DataSource source = sources.get(binding.id);
-      if (source != null) knownPools.putIfAbsent(binding.bean, source);
-    }
-    Map<ObjectName, Map<String, Object>> jmx = new HashMap<>();
-    Map<DataSource, Map<String, Object>> direct = new IdentityHashMap<>();
-    List<Map<String, Object>> result = new ArrayList<>();
-    for (PoolBinding binding : bindings) {
-      Map<String, Object> values = jmx.computeIfAbsent(binding.bean, this::jmxPoolValues);
-      String poolId = "jmx:" + binding.bean.getCanonicalName();
-      if (values.get("active") == null && values.get("idle") == null) {
-        DataSource source = knownPools.get(binding.bean);
-        if (source != null) {
-          values = direct.computeIfAbsent(source, this::poolValues);
-          synchronized (observedPools) {
-            poolId = poolIdentities.get(source);
-          }
-        }
-      }
-      if (!(values.get("active") instanceof Number)
-          && !(values.get("idle") instanceof Number)
-          && !(values.get("max") instanceof Number)) continue;
-      Map<String, Object> row = new LinkedHashMap<>(values);
-      row.remove("className");
-      row.put("id", binding.id);
-      row.put("name", binding.name);
-      row.put("poolId", poolId);
-      result.add(row);
-    }
-    return result;
+    return sources.poolMetrics();
   }
 
-  private List<PoolBinding> poolBindings() {
-    List<PoolBinding> bindings = new ArrayList<>();
-    Map<String, ObjectName> global = new HashMap<>();
-    for (ContextResource resource :
-        engine.getService().getServer().getGlobalNamingResources().findResources()) {
-      if (bindings.size() >= POOL_SOURCE_LIMIT) return bindings;
-      ObjectName bean = poolBean(resource, null);
-      if (bean == null) continue;
-      global.put(resource.getName(), bean);
-      bindings.add(new PoolBinding("global", resource.getName(), bean));
-    }
-    List<Context> contexts = contexts();
-    for (Context context : contexts) {
-      for (ContextResource resource : context.getNamingResources().findResources()) {
-        if (bindings.size() >= POOL_SOURCE_LIMIT) return bindings;
-        ObjectName bean = poolBean(resource, context);
-        if (bean != null) bindings.add(new PoolBinding(id(context), resource.getName(), bean));
-      }
-    }
-    for (Context context : contexts) {
-      for (ContextResourceLink link : context.getNamingResources().findResourceLinks()) {
-        if (bindings.size() >= POOL_SOURCE_LIMIT) return bindings;
-        ObjectName bean = global.get(link.getGlobal());
-        if (bean != null && isDataSource(link.getType()))
-          bindings.add(new PoolBinding(id(context), link.getName(), bean));
-      }
-    }
-    return bindings;
+  @Override
+  public String poolKey(String id) {
+    return sources.poolKey(id);
   }
 
-  private ObjectName poolBean(ContextResource resource, Context context) {
-    if (!isDataSource(resource.getType())) return null;
-    Hashtable<String, String> properties = new Hashtable<>();
-    properties.put("type", "DataSource");
-    properties.put("class", resource.getType());
-    properties.put("name", ObjectName.quote(resource.getName()));
-    if (context != null) {
-      String name = context.getName();
-      properties.put("context", name.startsWith("/") ? name : "/" + name);
-      properties.put("host", context.getParent().getName());
-    }
-    try {
-      ObjectName bean = new ObjectName(engine.getDomain(), properties);
-      return bean.isPattern() ? null : bean;
-    } catch (MalformedObjectNameException exception) {
-      return null;
-    }
-  }
-
-  private Map<String, Object> jmxPoolValues(ObjectName bean) {
-    Map<String, Object> attributes = new HashMap<>();
-    try {
-      for (Attribute attribute : mbeans.getAttributes(bean, POOL_ATTRIBUTES).asList())
-        if (attribute.getValue() instanceof Number)
-          attributes.put(attribute.getName().toLowerCase(Locale.ROOT), attribute.getValue());
-    } catch (JMException | RuntimeException ignored) {
-      return Collections.emptyMap();
-    }
-    return Json.map(
-        "active", firstAttribute(attributes, "numactive", "active", "activeconnections"),
-        "idle", firstAttribute(attributes, "numidle", "idle", "idleconnections"),
-        "max", firstAttribute(attributes, "maxtotal", "maxactive", "maximumpoolsize"),
-        "waiting", firstAttribute(attributes, "waitcount", "threadsawaitingconnection"));
-  }
-
-  private static Object firstAttribute(Map<String, Object> attributes, String... names) {
-    for (String name : names) {
-      Object value = attributes.get(name);
-      if (value != null) return value;
-    }
-    return null;
+  public Set<String> applicationPools(String id) {
+    return sources.applicationPools(id);
   }
 
   public void resetPool(String id) throws Exception {
-    Object target = resolve(id);
-    Object hikari = invokeOptional(target, "getHikariPoolMXBean");
-    if (hikari != null) target = hikari;
-    for (String method :
-        Arrays.asList("softEvictConnections", "purge", "restart", "softResetAllUsers")) {
-      try {
-        target.getClass().getMethod(method).invoke(target);
-        return;
-      } catch (NoSuchMethodException ignored) {
-      }
-    }
-    throw new IllegalStateException("Dieser Pool stellt keine unterstützte Reset-Funktion bereit.");
+    sources.resetPool(id);
   }
 
-  private static Object invokeOptional(Object target, String method) {
+  static Object invokeOptional(Object target, String method) {
     try {
       return target.getClass().getMethod(method).invoke(target);
     } catch (Exception ignored) {
@@ -1062,14 +470,6 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
   private static long statistic(Object target, String method) {
     Object value = invokeOptional(target, method);
     return value instanceof Number ? ((Number) value).longValue() : 0;
-  }
-
-  private static Object first(Object target, String... methods) {
-    for (String method : methods) {
-      Object result = invokeOptional(target, method);
-      if (result instanceof Number) return result;
-    }
-    return null;
   }
 
   public List<Map<String, Object>> requestMetrics() {
@@ -1175,6 +575,8 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
       int count;
       if (worker instanceof org.apache.catalina.core.StandardThreadExecutor)
         count = ((org.apache.catalina.core.StandardThreadExecutor) worker).getActiveCount();
+      else if (worker instanceof org.apache.tomcat.util.threads.ThreadPoolExecutor)
+        count = ((org.apache.tomcat.util.threads.ThreadPoolExecutor) worker).getActiveCount();
       else if (worker instanceof java.util.concurrent.ThreadPoolExecutor)
         count = ((java.util.concurrent.ThreadPoolExecutor) worker).getActiveCount();
       else return null;
@@ -1364,7 +766,7 @@ public final class TomcatAdapter implements DataSources, AutoCloseable {
     }
   }
 
-  private static void deleteTree(Path path, Path allowedRoot) throws IOException {
+  static void deleteTree(Path path, Path allowedRoot) throws IOException {
     Path root = allowedRoot.toRealPath(), target = path.toRealPath();
     if (!target.startsWith(root) || target.equals(root))
       throw new SecurityException("Ungültiges Löschziel.");

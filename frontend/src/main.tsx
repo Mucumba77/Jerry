@@ -56,8 +56,9 @@ import {
   CertificatesView,
 } from "./MonitoringViews";
 import { ApplicationsView, DataSourcesView } from "./Applications";
-import SqlWorkspace from "./SqlWorkspace";
+const SqlWorkspace = React.lazy(() => import("./SqlWorkspace"));
 import LogsView from "./LogsView";
+import Incidents, { Inventory } from "./Incidents";
 import "./styles.css";
 
 const navigation = [
@@ -66,6 +67,7 @@ const navigation = [
     items: [
       ["dashboard", "Dashboard", LayoutDashboard],
       ["applications", "Anwendungen", Boxes],
+      ["timeline", "Störungszeitachse", Activity],
     ],
   },
   {
@@ -206,6 +208,7 @@ function App() {
               from: String(from),
               to: String(to),
               points: "600",
+              view: page,
             }),
         );
         if (!disposed) {
@@ -230,7 +233,7 @@ function App() {
       disposed = true;
       clearInterval(timer);
     };
-  }, [me, monitored, period, historyRetry]);
+  }, [me, monitored, period, historyRetry, page]);
   useEffect(() => {
     if (!me) return;
     let alive = true;
@@ -335,6 +338,8 @@ function App() {
                     <div className="nav-group" key={group.label}>
                       <div className="nav-label">{t(group.label)}</div>
                       {group.items.map(([id, label, Icon]) => {
+                        if (id === "timeline" && !me.permissions.operator)
+                          return null;
                         const I = Icon as any;
                         return (
                           <a
@@ -507,22 +512,35 @@ function App() {
                     {page === "threads" && <ThreadsView />}{" "}
                     {page === "cluster" && <ClusterView history={history} />}{" "}
                     {page === "certificates" && <CertificatesView />}{" "}
-                    {page === "system" && <SystemView />}{" "}
-                    {page === "datasources" && (
-                      <DataSourcesView history={history} />
+                    {page === "timeline" && me.permissions.operator && (
+                      <Incidents key={hash} params={params} />
+                    )}
+                    {page === "system" && (
+                      <>
+                        <SystemView />
+                        {me.permissions.admin && <Inventory />}
+                      </>
                     )}{" "}
-                    {page === "logs" && <LogsView />}
+                    {page === "datasources" && (
+                      <DataSourcesView
+                        history={history}
+                        source={params.get("source")}
+                      />
+                    )}{" "}
+                    {page === "logs" && <LogsView key={hash} params={params} />}
                     {sqlMounted && (
                       <div
                         style={{ display: page === "sql" ? "block" : "none" }}
                       >
-                        <SqlWorkspace
-                          source={
-                            page === "sql"
-                              ? params.get("source") || undefined
-                              : undefined
-                          }
-                        />
+                        <React.Suspense fallback={<Loading />}>
+                          <SqlWorkspace
+                            source={
+                              page === "sql"
+                                ? params.get("source") || undefined
+                                : undefined
+                            }
+                          />
+                        </React.Suspense>
                       </div>
                     )}
                     {!menu && <Dashboard history={history} />}

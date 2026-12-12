@@ -29,16 +29,19 @@ final class EventStream implements WriteListener, AsyncListener {
     output.setWriteListener(this);
   }
 
-  synchronized void offer(Map<String, Object> snapshot) {
+  static byte[] encode(Map<String, Object> snapshot) throws IOException {
+    return ("id: "
+            + snapshot.get("time")
+            + "\nevent: snapshot\ndata: "
+            + Json.MAPPER.writeValueAsString(snapshot)
+            + "\n\n")
+        .getBytes(StandardCharsets.UTF_8);
+  }
+
+  synchronized void offer(byte[] data) {
     if (closed) return;
     try {
-      pending =
-          ("id: "
-                  + snapshot.get("time")
-                  + "\nevent: snapshot\ndata: "
-                  + Json.MAPPER.writeValueAsString(snapshot)
-                  + "\n\n")
-              .getBytes(StandardCharsets.UTF_8);
+      pending = data;
       drain();
     } catch (IOException | IllegalStateException exception) {
       close();
