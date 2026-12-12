@@ -64,11 +64,17 @@ export function useLoad<T = any>(
   useEffect(() => {
     setLoading(true);
     setData(null);
-    void refresh();
-    const timer = interval ? window.setInterval(refresh, interval) : undefined;
+    let disposed = false,
+      timer: number | undefined;
+    async function tick() {
+      await refresh();
+      if (interval && !disposed) timer = window.setTimeout(tick, interval);
+    }
+    void tick();
     return () => {
+      disposed = true;
       generation.current++;
-      if (timer) clearInterval(timer);
+      if (timer) clearTimeout(timer);
     };
   }, [refresh, interval]);
   return { data, setData, error, loading, refresh };
@@ -345,6 +351,7 @@ export function DataTable({
   id,
   searchable = true,
   onRow,
+  selectedRow,
   empty = "Keine Einträge",
   pageSize = 25,
 }: {
@@ -353,6 +360,7 @@ export function DataTable({
   id: string;
   searchable?: boolean;
   onRow?: (row: Row) => void;
+  selectedRow?: Row;
   empty?: string;
   pageSize?: number;
 }) {
@@ -488,6 +496,7 @@ export function DataTable({
               .slice(current * pageSize, (current + 1) * pageSize)
               .map((row, index) => (
                 <tr
+                  aria-selected={selectedRow ? selectedRow === row : undefined}
                   key={String(row.id ?? row.objectName ?? row.name ?? index)}
                   className={onRow ? "clickable" : ""}
                   onClick={() => onRow?.(row)}

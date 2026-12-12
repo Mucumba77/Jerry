@@ -2,23 +2,23 @@
 
 <img src="frontend/public/jerry-logo.png" alt="Jerry — Tomcat monitoring" width="220">
 
-Jerry is a self-hosted administration and monitoring console for Apache Tomcat. It is distributed as a WAR and runs inside the Tomcat instance it manages. Jerry is independently implemented; PSI Probe was used as a functional reference, and its source code and libraries are not included.
+Jerry runs inside Apache Tomcat as a single WAR. Follow a slow request from a dashboard warning to its application, compare response times around a deployment and check the connection pool and logs for the same interval. Basic monitoring runs locally without an external database or broker.
 
-The Jerry Wiki explains installation, security, configuration, monitoring, SQL, troubleshooting and development: [English](https://github.com/Mucumba77/Jerry/wiki/EN-Home) | [Deutsch](https://github.com/Mucumba77/Jerry/wiki).
+[Download Jerry 2.4.0](https://github.com/Mucumba77/Jerry/releases/tag/v2.4.0) · [English guide](https://github.com/Mucumba77/Jerry/wiki/EN-Home) · [Deutsches Handbuch](https://github.com/Mucumba77/Jerry/wiki) · [Release notes](CHANGELOG.md)
 
 [![Build](https://github.com/Mucumba77/Jerry/actions/workflows/build.yml/badge.svg)](https://github.com/Mucumba77/Jerry/actions/workflows/build.yml) [![CodeQL](https://github.com/Mucumba77/Jerry/actions/workflows/codeql.yml/badge.svg)](https://github.com/Mucumba77/Jerry/actions/workflows/codeql.yml)
 
 ## Choose a distribution
 
-All platform builds share Jerry version **2.1.5**. Select the WAR that matches your Tomcat family:
+Choose the build for your Tomcat family. Download the matching checksum and verify the WAR before deployment.
 
-| WAR | Target | Minimum Java | Servlet namespace |
-| --- | --- | --- | --- |
-| `jerry-2.1.5-tomcat85.war` | Tomcat 8.5 | 8 | `javax` |
-| `jerry-2.1.5-tomcat9.war` | Tomcat 9.0 | 8 | `javax` |
-| `jerry-2.1.5-tomcat100.war` | Tomcat 10.0 | 8 | `jakarta` |
-| `jerry-2.1.5-tomcat101.war` | Tomcat 10.1 | 11 | `jakarta` |
-| `jerry-2.1.5-tomcat11.war` | Tomcat 11.0 | 17 | `jakarta` |
+| WAR | Target | Minimum Java | Servlet namespace | Checksum |
+| --- | --- | --- | --- | --- |
+| [`jerry-2.4.0-tomcat85.war`](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat85.war) | Tomcat 8.5 | 8 | `javax` | [SHA-256](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat85.war.sha256) |
+| [`jerry-2.4.0-tomcat9.war`](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat9.war) | Tomcat 9.0 | 8 | `javax` | [SHA-256](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat9.war.sha256) |
+| [`jerry-2.4.0-tomcat100.war`](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat100.war) | Tomcat 10.0 | 8 | `jakarta` | [SHA-256](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat100.war.sha256) |
+| [`jerry-2.4.0-tomcat101.war`](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat101.war) | Tomcat 10.1 | 11 | `jakarta` | [SHA-256](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat101.war.sha256) |
+| [`jerry-2.4.0-tomcat11.war`](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat11.war) | Tomcat 11.0 | 17 | `jakarta` | [SHA-256](https://github.com/Mucumba77/Jerry/releases/download/v2.4.0/jerry-2.4.0-tomcat11.war.sha256) |
 
 Tomcat 8.5 and 10.0 have reached end of support. The Tomcat 10 builds use Apache's Jakarta EE migration tool. The Tomcat 11 WAR is compiled directly against Tomcat 11 and Jakarta Servlet 6.1 with Java 17. Jerry uses Tomcat internals, so verify the intended patch level and providers in a staging environment before production deployment.
 
@@ -32,11 +32,21 @@ Jerry's `META-INF/context.xml` requires `privileged="true"` to inspect its host 
 
 The optional configuration file is `$CATALINA_BASE/conf/jerry.properties`; [docs/jerry.properties.example](docs/jerry.properties.example) lists the settings. The default data directory is `$CATALINA_BASE/data/jerry`. Credentials can be read from environment variables. Jerry has no mandatory external database or broker.
 
+## Investigate an incident
+
+1. Open a warning or **Incident timeline** and choose the affected application. Inspect the 15 minutes before and five minutes after the event.
+2. Select a deployment marker to compare error rates and latency at similar load. Follow a pool link or open the corresponding time range in **Log Explorer**.
+3. Preview the local JSON report before sharing. Automatic diagnostics are off by default. An administrator can enable them for individual applications in Extended mode.
+
+[Incident walkthrough](docs/OPERATIONS-2.4.md) · [Anleitung auf Deutsch](docs/BETRIEB-2.4.md)
+
 ## Capabilities
 
+- Compare Tomcat inventories in the browser to find changes in Java, connectors, JNDI resources and pool limits before an upgrade.
+- Local correlation of instrumented JDBC, HTTP and JMS client calls with servlet requests and Quartz jobs. The optional 2.4 adapter adds JDBC wait and hold timings and explicit asynchronous hand-off.
 - JVM, heap, GC, request processor, connector, thread, cluster and pool monitoring with local history and CSV chart exports.
 - Application lifecycle, sessions, servlet mappings, JSP compilation, scoped JMX inspection and framework monitoring.
-- SQL workspace with multiple tabs, schema browsing, explicit transactions, script execution, syntax highlighting, table/column/function completion and CSV export. Autocommit is off when a connection opens. Suggestions appear while typing or with Ctrl+Space; column metadata is loaded on demand for the selected schema.
+- SQL workspace with multiple tabs, schema browsing, explicit transactions, script execution, syntax highlighting, table/column/function completion and CSV export. Autocommit is off when a connection opens. Use Ctrl+Space for suggestions, Ctrl+Enter for one statement and Ctrl+Shift+Enter for a script. Production confirmations and history retention are configurable.
 - Log explorer for current, rotated and GZIP-compressed files; searches and file access are bounded to configured roots.
 - Configurable local warnings for heap, observed pool usage and HTTP error rates. Warnings do not send external notifications.
 - Basic monitoring is enabled by default. Extended monitoring is enabled per application, while diagnostic mode is a time-limited lease. Optional HTTP, JMS and JDBC adapters require explicit integration in the monitored application; see [instrumentation.md](docs/instrumentation.md).
@@ -45,7 +55,7 @@ The interface offers German, English, French, Spanish, Italian, Russian, Portugu
 
 ## Screenshots
 
-These screenshots show Jerry 2.1.2 in an isolated Tomcat test instance with sample applications and data. Click an image to view it at full size; the [screenshot guide](docs/SCREENSHOTS.md) explains each view and its prerequisites.
+These screenshots show Jerry 2.1.2 in an isolated Tomcat test instance with sample applications and data. The 2.4 interface adds the incident timeline and a shared chart period selector. The [screenshot guide](docs/SCREENSHOTS.md) explains each view and its prerequisites.
 
 | Dashboard and warnings | Deployed applications |
 | --- | --- |
@@ -69,7 +79,7 @@ export JAVA17_HOME=/path/to/jdk17
 sh build.sh
 ```
 
-On Windows, set `JAVA_HOME` and `JAVA17_HOME` and run `./build.ps1`. Versioned WARs and their SHA-256 files are written to `dist/`. There are separate instrumentation JARs for Java EE, Jakarta EE and Jakarta Servlet applications that still use `javax.jms`. Do not mix an older instrumentation JAR with Jerry 2.0: both the Java package and the bridge identifier changed to `de.mucumba.jerry`.
+On Windows, set `JAVA_HOME` and `JAVA17_HOME` and run `./build.ps1`. Versioned WARs and their SHA-256 files are written to `dist/`. There are separate instrumentation JARs for Java EE, Jakarta EE and Jakarta Servlet applications that still use `javax.jms`. Use the matching 2.4 adapter for JDBC wait and hold times. Jerry 1.x adapters use a different package and bridge identifier.
 
 To build a single target, first run `npm ci` and `npm run build` in `frontend`. From the repository root, use one of these Maven builds.
 
@@ -89,5 +99,7 @@ See [SECURITY.md](SECURITY.md), [CONTRIBUTING.md](CONTRIBUTING.md), [NOTICE.md](
 For help and feature proposals see [SUPPORT.md](SUPPORT.md) and [ROADMAP.md](ROADMAP.md); contributions follow the [Code of Conduct](CODE_OF_CONDUCT.md). Automated tests cover representative platforms and fixtures, not every provider combination or production workload.
 
 ## License
+
+Jerry is an independent implementation. PSI Probe served as a functional reference. Jerry includes no PSI Probe source code or libraries.
 
 Jerry is licensed under the [Apache License 2.0](LICENSE). Third-party components retain their own licenses; see [NOTICE.md](NOTICE.md).

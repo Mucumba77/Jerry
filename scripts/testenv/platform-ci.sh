@@ -26,6 +26,15 @@ cp "$work/deps/h2-2.2.224.jar" "$base/lib/"
 sdk="$root/dist/jerry-instrumentation-$version-javax.jar"
 "$JAVA8_HOME/bin/javac" -encoding UTF-8 -source 8 -target 8 -cp "$work/deps/javax.servlet-api-3.1.0.jar:$sdk" -d "$work/fixture/WEB-INF/classes" "$root/scripts/testenv/PlatformFixture.java"
 cp "$sdk" "$work/fixture/WEB-INF/lib/jerry-instrumentation.jar"
+if [[ "$TOMCAT_FAMILY" == tomcat11 ]]; then
+  mvn -B -ntp -f "$root/jerry-instrumentation/pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies -DoutputDirectory="$work/legacy"
+  mvn -B -ntp -f "$root/scripts/testenv/modern-deps-pom.xml" org.apache.maven.plugins:maven-dependency-plugin:3.8.1:copy-dependencies -DoutputDirectory="$work/modern"
+  mkdir -p "$work/probe"
+  "$JAVA8_HOME/bin/javac" -encoding UTF-8 -cp "$sdk:$work/legacy/*" -d "$work/probe" "$root/scripts/testenv/ModernAdapterCompatibility.java"
+  "$JAVA8_HOME/bin/jar" cf "$work/probe.jar" -C "$work/probe" .
+  "$JAVA8_HOME/bin/java" -jar "$root/.tools/jakartaee-migration-shaded.jar" -profile=EE "$work/probe.jar" "$work/jakarta.jar"
+  "$JAVA_HOME/bin/java" -cp "$work/jakarta.jar:$root/dist/jerry-instrumentation-$version-jakarta.jar:$work/modern/*" de.mucumba.jerry.testenv.ModernAdapterCompatibility
+fi
 cat > "$work/fixture/WEB-INF/web.xml" <<'XML'
 <web-app xmlns="http://xmlns.jcp.org/xml/ns/javaee" version="3.1"><servlet><servlet-name>fixture</servlet-name><servlet-class>de.mucumba.jerry.testenv.PlatformFixture</servlet-class></servlet><servlet-mapping><servlet-name>fixture</servlet-name><url-pattern>/api</url-pattern></servlet-mapping></web-app>
 XML
@@ -50,7 +59,7 @@ cat > "$base/conf/server.xml" <<XML
 <Resource name="jdbc/JerrySingle" auth="Container" type="javax.sql.DataSource" factory="org.apache.tomcat.jdbc.pool.DataSourceFactory" driverClassName="org.h2.Driver" url="jdbc:h2:mem:jerry_single" username="sa" password="" maxActive="1" initialSize="0" minIdle="0" maxWait="10000" jmxEnabled="true"/>
 </GlobalNamingResources><Service name="Catalina"><Connector address="127.0.0.1" port="$port" protocol="HTTP/1.1"/><Engine name="Catalina" defaultHost="localhost"><Realm className="org.apache.catalina.realm.UserDatabaseRealm" resourceName="UserDatabase"/><Host name="localhost" appBase="webapps" unpackWARs="true" autoDeploy="true"/></Engine></Service></Server>
 XML
-printf '%s\n' 'monitor.interval.seconds=2' 'monitor.pool.interval.seconds=10' > "$base/conf/jerry.properties"
+printf '%s\n' 'monitor.interval.seconds=2' 'monitor.pool.interval.seconds=10' 'monitor.auto.seconds=10' > "$base/conf/jerry.properties"
 "$JAVA_HOME/bin/java" -Xms64m -Xmx384m "-Dcatalina.home=$tomcat" "-Dcatalina.base=$base" "-Djava.io.tmpdir=$base/temp" -Djava.util.logging.manager=org.apache.juli.ClassLoaderLogManager "-Djava.util.logging.config.file=$base/conf/logging.properties" -classpath "$tomcat/bin/bootstrap.jar:$tomcat/bin/tomcat-juli.jar" org.apache.catalina.startup.Bootstrap start >"$work/tomcat.log" 2>&1 &
 pid=$!
 ready=false
@@ -70,4 +79,5 @@ if [[ "${JERRY_TEST_BROWSER:-0}" == 1 ]]; then
   printf '{"port":%s,"url":"http://127.0.0.1:%s/jerry/"}\n' "$port" "$port" > "$work/testenv/environment.json"
   printf '{"user":"platform-admin","password":"%s"}\n' "$password" > "$work/testenv/access.json"
   if ! node "$root/scripts/testenv/verify-sql-completion.cjs"; then cat "$work/tomcat.log"; exit 1; fi
+  node "$root/scripts/testenv/verify-240.cjs"
 fi

@@ -94,6 +94,7 @@ public final class RequestMetricsValve extends ValveBase {
       if (session != null) session.setNote("de.mucumba.jerry.lastIp", request.getRemoteAddr());
       getNext().invoke(request, response);
     } finally {
+      telemetry.detach(ticket);
       if (request.isAsyncStarted()) {
         // Re-register after a new async cycle so timing ends on actual completion.
         AsyncListener listener =
@@ -128,9 +129,11 @@ public final class RequestMetricsValve extends ValveBase {
     for (Map.Entry<String, Counts> entry : applications.entrySet()) {
       Counts counts = entry.getValue();
       long total = counts.requests.sum(), accumulated = 0;
+      long[] histogram = new long[32];
       Long p95 = null, p99 = null;
       for (int i = 0; i < 32; i++) {
-        accumulated += counts.histogram.get(i);
+        histogram[i] = counts.histogram.get(i);
+        accumulated += histogram[i];
         if (p95 == null && accumulated >= Math.ceil(total * .95)) p95 = 1L << i;
         if (p99 == null && accumulated >= Math.ceil(total * .99)) p99 = 1L << i;
       }
@@ -138,6 +141,12 @@ public final class RequestMetricsValve extends ValveBase {
           Json.map(
               "application",
               entry.getKey(),
+              "id",
+              counts.applicationId,
+              "histogram",
+              histogram,
+              "nanos",
+              counts.nanos.sum(),
               "requests",
               total,
               "errors",

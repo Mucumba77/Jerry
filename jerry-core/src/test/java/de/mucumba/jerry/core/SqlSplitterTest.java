@@ -74,4 +74,23 @@ class SqlSplitterTest {
   void postgresEscapeStringDoesNotSplit() {
     assertEquals(2, SqlSplitter.split("SELECT E'a\\';b'; SELECT 2;", "postgresql").size());
   }
+
+  @Test
+  void cursorUsesActualDialectAndSkipsQuotedDelimiters() {
+    for (String dialect :
+        java.util.Arrays.asList("oracle", "sqlserver", "standard", "mysql", "postgresql")) {
+      String text = "SELECT 'DELIMITER;'; SELECT 2;";
+      org.junit.jupiter.api.Assertions.assertEquals(
+          "SELECT 'DELIMITER;'", SqlSplitter.atCursor(text, dialect, 3));
+      org.junit.jupiter.api.Assertions.assertEquals(
+          "SELECT 2", SqlSplitter.atCursor(text, dialect, text.length()));
+    }
+  }
+
+  @Test
+  void caretAtAdjacentStatementStartNeverExecutesPrecedingWrite() {
+    String prefix = "DELETE FROM sample;";
+    assertEquals(
+        "SELECT 1", SqlSplitter.atCursor(prefix + "SELECT 1;", "standard", prefix.length()));
+  }
 }

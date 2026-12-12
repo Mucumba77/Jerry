@@ -118,6 +118,10 @@ public final class InstrumentationBridge implements AutoCloseable {
                       ? operation
                       : "OTHER";
               break;
+            case "SQL_WAIT":
+            case "SQL_HOLD":
+              clean = "JDBC";
+              break;
             case "SQL":
               clean =
                   Arrays.asList("Query", "Update", "Batch", "Execute").contains(operation)
@@ -141,7 +145,19 @@ public final class InstrumentationBridge implements AutoCloseable {
             telemetry.complete((ApplicationTelemetry.Ticket) ticket, status == null ? 500 : status);
         };
     Map<String, Object> bridge =
-        Collections.unmodifiableMap(Json.map("version", 1, "begin", begin, "complete", complete));
+        Collections.unmodifiableMap(
+            Json.map(
+                "version",
+                1,
+                "jdbcTiming",
+                true,
+                "wrap",
+                (java.util.function.Function<Runnable, Runnable>)
+                    (task -> telemetry.wrap(id, task)),
+                "begin",
+                begin,
+                "complete",
+                complete));
     servlet.setAttribute(ATTRIBUTE, bridge);
     entries.put(id, new Entry(servlet, bridge));
     if (closed || profiles.mode(id) == MonitoringProfiles.Mode.BASIC) remove(id);

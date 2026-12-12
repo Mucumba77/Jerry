@@ -6,39 +6,31 @@ on:
 permissions:
   contents: write
 jobs:
+  verify:
+    uses: ./.github/workflows/build.yml
+    permissions:
+      contents: read
   release:
+    needs: verify
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: actions/setup-java@v6
-        id: java8
+      - uses: actions/download-artifact@v4
         with:
-          distribution: corretto
-          java-version: '8'
-          cache: maven
-      - uses: actions/setup-java@v6
-        with:
-          distribution: temurin
-          java-version: '17'
-      - uses: actions/setup-node@v4
-        with:
-          node-version: '22'
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Build and test
-        env:
-          JAVA8_HOME: ${{ steps.java8.outputs.path }}
+          name: jerry-distributions
+          path: dist
+      - name: Verify tested payloads
         run: |
-          export JAVA17_HOME="$JAVA_HOME"
-          export JAVA_HOME="$JAVA8_HOME"
           version=$(node scripts/version.cjs)
           if [ "$GITHUB_EVENT_NAME" = workflow_dispatch ]; then
             test "$GITHUB_REF" = refs/heads/main
           else
             test "$GITHUB_REF_NAME" = "v$version"
           fi
-          sh build.sh
-          node --test scripts/testenv/history-charts.test.mjs scripts/testenv/connector-traffic.test.mjs scripts/testenv/i18n.test.mjs scripts/testenv/sql-completion.test.mjs
+          for family in tomcat85 tomcat9 tomcat100 tomcat101 tomcat11; do
+            war="jerry-$version-$family.war"
+            test "$(cut -c1-64 "dist/$war.sha256")" = "$(sha256sum "dist/$war" | cut -c1-64)"
+          done
           node scripts/release-notes.cjs > "$RUNNER_TEMP/jerry-release-notes.md"
       - name: Publish release assets
         env:

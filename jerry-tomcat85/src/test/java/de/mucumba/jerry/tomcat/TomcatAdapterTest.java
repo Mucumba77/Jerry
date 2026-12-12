@@ -75,4 +75,16 @@ class TomcatAdapterTest {
       pool.shutdownNow();
     }
   }
+
+  @Test
+  void nativeTomcatPoolIsRecognized() {
+    org.apache.tomcat.util.threads.ThreadPoolExecutor pool =
+        new org.apache.tomcat.util.threads.ThreadPoolExecutor(
+            0, 1, 1, TimeUnit.MINUTES, new LinkedBlockingQueue<Runnable>());
+    try {
+      assertEquals(0, TomcatAdapter.countActiveWorkers(Arrays.asList(pool, pool)));
+    } finally {
+      pool.shutdownNow();
+    }
+  }
 }

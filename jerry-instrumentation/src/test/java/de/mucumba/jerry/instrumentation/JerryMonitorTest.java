@@ -40,6 +40,9 @@ class JerryMonitorTest {
     DataSource source = JerryMonitor.dataSource(context, raw);
     try (java.sql.Connection connection = source.getConnection();
         java.sql.Statement statement = connection.createStatement()) {
+      assertTrue(source.equals(source));
+      assertTrue(connection.equals(connection));
+      assertTrue(statement.equals(statement));
       connection.setAutoCommit(false);
       try (java.sql.ResultSet result = statement.executeQuery("SELECT 1")) {
         assertTrue(result.next());

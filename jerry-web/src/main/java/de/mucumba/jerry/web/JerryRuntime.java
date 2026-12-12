@@ -48,6 +48,7 @@ final class JerryRuntime implements AutoCloseable {
   final Monitoring monitoring = new Monitoring();
   final MetricStore metrics;
   final UserStore users;
+  final IncidentJournal journal;
   final ScheduledExecutorService scheduler =
       Executors.newScheduledThreadPool(2, new Workers("monitor"));
   final Set<EventStream> streams = ConcurrentHashMap.newKeySet();
@@ -69,6 +70,7 @@ final class JerryRuntime implements AutoCloseable {
     logs = new LogService(config, audit);
     metrics = new MetricStore(config);
     users = new UserStore(config);
+    journal = new IncidentJournal(this);
     sample();
     scheduler.scheduleWithFixedDelay(
         this::sample,
@@ -111,7 +113,12 @@ final class JerryRuntime implements AutoCloseable {
   private void sample() {
     try {
       Map<String, Object> data = monitoring.snapshot();
-      data.put("applicationMetrics", tomcat.requestMetrics());
+      java.util.List<Map<String, Object>> counts = tomcat.requestMetrics();
+      for (Map<String, Object> row : counts) {
+        Map<String, Object> wait = telemetry.waits(String.valueOf(row.get("id")));
+        if (wait != null) row.put("wait", wait);
+      }
+      data.put("applicationMetrics", counts);
       data.put("connectorBusyWorkers", tomcat.connectorBusyWorkers());
       data.put("clusterReplication", tomcat.clusterMetrics());
       Map<String, Object> poolSnapshot = pools.snapshot();
@@ -122,13 +129,21 @@ final class JerryRuntime implements AutoCloseable {
       data.put("alerts", alerts.snapshot());
       latest = data;
       try {
+        journal.observe(data);
+      } catch (Exception e) {
+        Logger.getLogger("Jerry").log(Level.WARNING, "Incident sampling failed", e);
+      }
+      try {
         metrics.append(data);
         collectionError = null;
       } catch (IOException exception) {
         collectionError = exception.getMessage();
         Logger.getLogger("Jerry").log(Level.WARNING, "Metric persistence failed", exception);
       }
-      for (EventStream stream : streams) stream.offer(data);
+      if (!streams.isEmpty()) {
+        byte[] encoded = EventStream.encode(data);
+        for (EventStream stream : streams) stream.offer(encoded);
+      }
     } catch (Exception exception) {
       collectionError = exception.getMessage();
       Logger.getLogger("Jerry").log(Level.WARNING, "Metric collection failed", exception);

@@ -139,6 +139,11 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
       else change(path, request, response);
     } catch (SecurityException exception) {
       if (!response.isCommitted()) error(response, 403, exception.getMessage());
+    } catch (de.mucumba.jerry.core.SqlService.ExpiredWorkspace exception) {
+      if (!response.isCommitted()) {
+        response.setStatus(410);
+        send(response, Json.map("error", exception.getMessage(), "reason", exception.reason));
+      }
     } catch (IllegalArgumentException exception) {
       if (!response.isCommitted()) error(response, 400, exception.getMessage());
     } catch (IllegalStateException exception) {
@@ -202,6 +207,12 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
                     runtime.config.bool("threads.forceStop.enabled", false),
                     "wrapperRestart",
                     runtime.config.bool("wrapper.restart.enabled", false),
+                    "environment",
+                    runtime.config.get("environment.name", "Tomcat"),
+                    "production",
+                    runtime.config.bool("environment.production", false),
+                    "sqlHistory",
+                    runtime.config.bool("sql.history.enabled", true),
                     "monitorInterval",
                     runtime.config.number("monitor.interval.seconds", 10, 1, 60))));
         return;
@@ -218,14 +229,43 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
         response.setHeader("X-Accel-Buffering", "no");
         EventStream stream = new EventStream(owner(request), runtime, request.startAsync());
         runtime.streams.add(stream);
-        stream.offer(runtime.latest);
+        stream.offer(EventStream.encode(runtime.latest));
         return;
       case "/history":
         long to = number(request, "to", System.currentTimeMillis(), 0, Long.MAX_VALUE),
             from = number(request, "from", to - 3600000, 0, to);
         send(
             response,
-            runtime.metrics.query(from, to, (int) number(request, "points", 500, 10, 2000)));
+            runtime.metrics.query(
+                from,
+                to,
+                (int) number(request, "points", 500, 10, 2000),
+                request.getParameter("view")));
+        return;
+      case "/inventory":
+        require(admin(request));
+        Map<String, Object> inventory = new java.util.TreeMap<>();
+        Map<String, Object> server = runtime.tomcat.info();
+        inventory.put("Tomcat", server.get("server"));
+        inventory.put("Java", server.get("java"));
+        inventory.put("Servlet", HttpServletRequest.class.getName());
+        inventory.put("Jerry", buildVersion());
+        for (Map<String, Object> row : runtime.tomcat.list())
+          inventory.put(
+              "JNDI · " + row.get("application") + " · " + row.get("name"), row.get("type"));
+        for (Object value : (List<?>) runtime.latest.get("poolMetrics")) {
+          Map<?, ?> pool = (Map<?, ?>) value;
+          inventory.put("Pool · " + pool.get("name") + " · " + pool.get("id"), pool.get("max"));
+        }
+        for (Object value : (List<?>) runtime.latest.get("connectors")) {
+          Map<?, ?> connector = (Map<?, ?>) value;
+          inventory.put("Connector · " + connector.get("name"), true);
+        }
+        for (Map<String, Object> app : runtime.tomcat.applications())
+          inventory.put(
+              "Bridge · " + app.get("host") + app.get("name"),
+              runtime.instrumentation.state(String.valueOf(app.get("id"))).get("bridgeReady"));
+        send(response, inventory);
         return;
       case "/applications":
         List<Map<String, Object>> applications = runtime.tomcat.applications();
@@ -247,7 +287,11 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
         send(response, runtime.tomcat.connectors());
         return;
       case "/threads":
-        send(response, runtime.monitoring.threads("true".equals(request.getParameter("stacks"))));
+        send(
+            response,
+            runtime.monitoring.threads(
+                "true".equals(request.getParameter("stacks")),
+                number(request, "id", 0, 0, Long.MAX_VALUE)));
         return;
       case "/system":
         send(response, runtime.monitoring.system(admin(request)));
@@ -281,12 +325,16 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
       case "/datasources":
         List<Map<String, Object>> sources = runtime.tomcat.list();
         if ("true".equals(request.getParameter("metrics"))) {
+          Map<String, Object> status = runtime.pools.snapshot();
+          Map<String, Object> byId = new java.util.HashMap<>();
+          for (Object item : (java.util.List<?>) status.get("pools")) {
+            Map<?, ?> pool = (Map<?, ?>) item;
+            byId.put(String.valueOf(pool.get("id")), pool);
+          }
           for (Map<String, Object> source : sources) {
-            try {
-              source.put("pool", runtime.tomcat.pool(String.valueOf(source.get("id"))));
-            } catch (Exception exception) {
-              source.put("poolError", "Poolmetriken sind momentan nicht verfügbar.");
-            }
+            source.put("pool", byId.get(source.get("id")));
+            source.put("sampledAt", status.get("sampledAt"));
+            source.put("state", status.get("state"));
           }
         }
         send(response, sources);
@@ -331,6 +379,22 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
     }
     if (parts.length >= 2 && "applications".equals(parts[0])) {
       String app = parts[1];
+      if (parts.length == 3 && "incidents".equals(parts[2])) {
+        require(operator(request));
+        runtime.tomcat.context(app);
+        send(
+            response,
+            Json.map(
+                "events",
+                runtime.journal.events(app),
+                "profile",
+                runtime.profiles.state(app),
+                "pools",
+                runtime.tomcat.applicationPools(app),
+                "telemetry",
+                runtime.telemetry.snapshot(app)));
+        return;
+      }
       if (parts.length == 3 && "jmx".equals(parts[2])) {
         require(admin(request));
         send(response, runtime.jmx.read(runtime.tomcat.context(app), request.getParameter("bean")));
@@ -463,6 +527,7 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
     if ("/deploy".equals(path)) {
       require(admin(request));
       Map<String, Object> result;
+      long started = System.nanoTime();
       try {
         result =
             runtime.tomcat.deploy(
@@ -470,8 +535,42 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
                 parameter(request, "path", ""),
                 parameter(request, "version", ""),
                 request.getInputStream());
+        runtime.journal.record(
+            String.valueOf(result.get("id")),
+            "DEPLOY",
+            Json.map(
+                "host",
+                result.get("host"),
+                "path",
+                result.get("path"),
+                "version",
+                result.get("version"),
+                "durationMs",
+                result.get("durationMs"),
+                "state",
+                result.get("contextState")));
         runtime.audit.event(user, "application.deploy", parameter(request, "path", ""), "OK");
       } catch (Exception exception) {
+        String host = parameter(request, "host", "localhost"),
+            target = parameter(request, "path", ""),
+            version = parameter(request, "version", "");
+        if ((host + target + version).length() < 512) {
+          String key = host + "|" + target + (version.isEmpty() ? "" : "##" + version);
+          runtime.journal.record(
+              java.util.Base64.getUrlEncoder()
+                  .withoutPadding()
+                  .encodeToString(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+              "DEPLOY_FAILED",
+              Json.map(
+                  "host",
+                  host,
+                  "path",
+                  target,
+                  "version",
+                  version,
+                  "durationMs",
+                  (System.nanoTime() - started) / 1000000L));
+        }
         runtime.audit.event(user, "application.deploy", parameter(request, "path", ""), "ERROR");
         throw exception;
       }
@@ -500,6 +599,14 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
       require(admin(request));
       String app = parts[1];
       runtime.tomcat.context(app);
+      if ("auto".equals(Json.text(input, "action", ""))) {
+        runtime.journal.enable(app, Boolean.TRUE.equals(input.get("enabled")));
+        runtime.audit.event(user, "monitoring.optIn", app, "OK");
+        send(response, applicationMonitoring(app));
+        return;
+      }
+      if ("BASIC".equals(input.get("mode")) && runtime.journal.enabled(app))
+        runtime.journal.enable(app, false);
       if ("stop".equals(Json.text(input, "action", ""))) runtime.profiles.stop(app);
       else {
         Object duration = input.get("seconds");
@@ -512,6 +619,7 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
             Json.text(input, "mode", ""),
             duration == null ? 300 : ((Number) duration).intValue());
       }
+      runtime.journal.changed(app);
       runtime.applications.changed(app);
       runtime.instrumentation.changed(app);
       runtime.audit.event(user, "monitoring." + runtime.profiles.mode(app).name(), app, "OK");
@@ -520,8 +628,52 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
     }
     if ("/deployments".equals(path)) {
       require(admin(request));
-      runtime.tomcat.deployDescriptor(
-          Json.text(input, "host", ""), Json.text(input, "filename", ""));
+      long started = System.nanoTime();
+      try {
+        String deployed =
+            runtime.tomcat.deployDescriptor(
+                Json.text(input, "host", ""), Json.text(input, "filename", ""));
+        org.apache.catalina.Context installed = runtime.tomcat.context(deployed);
+        runtime.journal.record(
+            deployed,
+            "DEPLOY",
+            Json.map(
+                "host",
+                installed.getParent().getName(),
+                "version",
+                installed.getWebappVersion(),
+                "path",
+                installed.getPath(),
+                "durationMs",
+                (System.nanoTime() - started) / 1000000L,
+                "state",
+                installed.getStateName()));
+      } catch (Exception e) {
+        String filename = Json.text(input, "filename", "");
+        String host = Json.text(input, "host", "");
+        if (filename.matches("[A-Za-z0-9_#.-]{1,200}[.]xml") && host.length() < 256) {
+          org.apache.catalina.util.ContextName cn =
+              new org.apache.catalina.util.ContextName(filename, true);
+          String key = host + "|" + cn.getName();
+          runtime.journal.record(
+              java.util.Base64.getUrlEncoder()
+                  .withoutPadding()
+                  .encodeToString(key.getBytes(java.nio.charset.StandardCharsets.UTF_8)),
+              "DEPLOY_FAILED",
+              Json.map(
+                  "host",
+                  host,
+                  "version",
+                  cn.getVersion(),
+                  "path",
+                  cn.getPath(),
+                  "durationMs",
+                  (System.nanoTime() - started) / 1000000L));
+        }
+        runtime.audit.event(
+            user, "application.deploy-descriptor", Json.text(input, "filename", ""), "ERROR");
+        throw e;
+      }
       runtime.audit.event(
           user, "application.deploy-descriptor", Json.text(input, "filename", ""), "OK");
       send(response, Json.map("ok", true));
@@ -597,7 +749,9 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
         return;
       }
       if (parts.length >= 3) {
-        if ("execute".equals(parts[2]))
+        if ("preview".equals(parts[2]))
+          send(response, runtime.sql.preview(owner(request), id, input));
+        else if ("execute".equals(parts[2]))
           send(response, runtime.sql.execute(owner(request), id, input));
         else if ("cancel".equals(parts[2])) {
           runtime.sql.cancel(owner(request), id);
@@ -642,6 +796,7 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
             throw new IllegalArgumentException("Undeployment muss bestätigt werden.");
         }
         runtime.tomcat.applicationAction(app, action);
+        runtime.journal.record(app, action, null);
       }
       runtime.audit.event(user, "application." + action, app, "OK");
       send(response, Json.map("ok", true));
@@ -685,6 +840,8 @@ public final class JerryServlet extends HttpServlet implements ContainerServlet 
     return Json.map(
         "profile",
         runtime.profiles.state(app),
+        "auto",
+        runtime.journal.enabled(app),
         "telemetry",
         runtime.telemetry.snapshot(app),
         "collection",

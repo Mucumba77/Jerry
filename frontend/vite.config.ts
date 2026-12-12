@@ -8,6 +8,7 @@ export default defineConfig({
     rollupOptions: {
       output: {
         manualChunks: {
+          shared: ["\0commonjsHelpers.js"],
           react: ["react", "react-dom"],
           editor: [
             "@codemirror/state",

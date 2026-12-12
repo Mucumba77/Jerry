@@ -284,7 +284,30 @@ public final class ApplicationMonitor implements AutoCloseable {
         }
       }
     }
+    Map<String, Object> available = Json.map();
+    String[][] api = {
+      {"spring", "org.springframework.context.ApplicationContext"},
+      {"quartz", "org.quartz.Scheduler"},
+      {"orm", "org.hibernate.SessionFactory"},
+      {"jms", "org.springframework.jms.listener.MessageListenerContainer"},
+      {"executors", "org.springframework.scheduling.concurrent.ThreadPoolTaskExecutor"}
+    };
+    for (String[] item : api) {
+      if (System.nanoTime() > deadline) {
+        truncated = true;
+        break;
+      }
+      try {
+        available.put(
+            item[0],
+            context.getLoader().getClassLoader().getResource(item[1].replace('.', '/') + ".class")
+                != null);
+      } catch (RuntimeException ignored) {
+      }
+    }
     return Json.map(
+        "available",
+        available,
         "spring",
         spring,
         "quartz",
@@ -451,6 +474,7 @@ public final class ApplicationMonitor implements AutoCloseable {
                   Object execution = args[0],
                       key = call(execution, "getFireInstanceId"),
                       detail = call(execution, "getJobDetail");
+                  if (key == null) return null;
                   ApplicationTelemetry.Ticket ticket =
                       telemetry.beginOperation(
                           id, "QUARTZ", String.valueOf(call(detail, "getKey")));

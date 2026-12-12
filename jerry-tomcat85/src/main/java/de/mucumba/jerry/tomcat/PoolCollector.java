@@ -71,7 +71,7 @@ public final class PoolCollector implements AutoCloseable {
         "pools",
         stale ? Collections.emptyList() : pools,
         "limit",
-        TomcatAdapter.POOL_SOURCE_LIMIT);
+        TomcatDataSources.POOL_SOURCE_LIMIT);
   }
 
   @Override

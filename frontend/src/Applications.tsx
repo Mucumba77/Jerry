@@ -922,7 +922,7 @@ export function DeployModal({
             setBusy(true);
             setError("");
             try {
-              await upload(
+              const deployed = await upload(
                 "/deploy?" +
                   new URLSearchParams({
                     host: host || hosts.data?.[0]?.name || "localhost",
@@ -932,7 +932,14 @@ export function DeployModal({
                   }),
                 file,
               );
-              notify(t("WAR wurde bereitgestellt."));
+              notify(
+                t("WAR wurde bereitgestellt.") +
+                  " · " +
+                  deployed.contextState +
+                  " · " +
+                  deployed.durationMs +
+                  " ms",
+              );
               await onDone();
               onClose();
             } catch (err) {
@@ -1024,7 +1031,13 @@ export function DeployModal({
     </Modal>
   );
 }
-export function DataSourcesView({ history }: { history: Row[] }) {
+export function DataSourcesView({
+  history,
+  source,
+}: {
+  history: Row[];
+  source: string | null;
+}) {
   const data = useLoad<Row[]>("/datasources?metrics=true", [], 5000),
     user = useUser(),
     notify = useNotify();
@@ -1049,8 +1062,26 @@ export function DataSourcesView({ history }: { history: Row[] }) {
     }
   }
   const rows = data.data || [];
+  const [detail, setDetail] = useState<Row | null>(null);
+  useEffect(() => {
+    if (source && data.data)
+      setSelected(data.data.find((s) => s.id === source) || null);
+  }, [source, !!data.data]);
+  const byPool = new Map<string, Row[]>();
+  for (const row of rows) {
+    const key = row.pool?.poolId ?? row.id;
+    if (!byPool.has(key)) byPool.set(key, []);
+    byPool.get(key)!.push(row);
+  }
   const selectedRow = rows.find((row) => row.id === selected?.id) || selected;
-  const pool = selectedRow?.pool;
+  const pool =
+    detail &&
+    detail.id === selected?.id &&
+    detail.time > (selectedRow?.sampledAt ?? 0)
+      ? detail.pool
+      : selectedRow?.pool;
+  const sample = (p: Row) =>
+    p.poolMetrics?.find((item: Row) => item.id === selected?.id);
   return (
     <>
       <PageTitle
@@ -1067,9 +1098,13 @@ export function DataSourcesView({ history }: { history: Row[] }) {
         description={t(
           "Zeigt Belegt, Frei und Maximal je unterstütztem Connection Pool. Eine Zeile öffnet die Details; „Testen“ prüft die Verbindung, „SQL öffnen“ startet den SQL-Arbeitsplatz. Mehrere ResourceLinks können denselben Pool abbilden.",
         )}
-        subtitle={t(
-          "Poolwerte werden alle 5 Sekunden aktualisiert. Frei sind bereits geöffnete, unbenutzte Connections.",
-        )}
+        subtitle={
+          t("Connection Pool") +
+          " · " +
+          (rows[0]?.state || "—") +
+          " · " +
+          formatDate(rows[0]?.sampledAt)
+        }
         actions={
           <label className="check">
             <input
@@ -1077,7 +1112,7 @@ export function DataSourcesView({ history }: { history: Row[] }) {
               checked={group}
               onChange={(e) => setGroup(e.target.checked)}
             />
-            {t("Nach JDBC-URL gruppieren") + " "}
+            {t("Connection Pool") + " (" + byPool.size + ")" + " "}
           </label>
         }
       >
@@ -1085,9 +1120,10 @@ export function DataSourcesView({ history }: { history: Row[] }) {
           id="datasources"
           rows={
             group
-              ? [...rows].sort((a, b) =>
-                  String(a.url).localeCompare(String(b.url)),
-                )
+              ? Array.from(byPool.values(), (members) => ({
+                  ...members[0],
+                  members,
+                }))
               : rows
           }
           onRow={(row) => setSelected(row)}
@@ -1095,9 +1131,12 @@ export function DataSourcesView({ history }: { history: Row[] }) {
             {
               key: "name",
               label: t("Datenquelle"),
-              render: (v) => (
+              render: (v, row) => (
                 <span className="app-cell">
                   <Database size={17} />
+                  {row.members && row.members.length > 1 && (
+                    <Badge>{row.members.length}×</Badge>
+                  )}
                   <strong>{v}</strong>
                 </span>
               ),
@@ -1165,6 +1204,46 @@ export function DataSourcesView({ history }: { history: Row[] }) {
               "Die Poolanzeige zeigt ausgeliehene und sofort nutzbare freie Verbindungen. „Wartend“ zählt auf eine Verbindung wartende Anfragen; ein Pool-Reset kann laufende Anwendungen betreffen.",
             )}
           </p>
+          <div className="incident-tools">
+            {selected.members?.map((row: Row) => (
+              <button
+                className="button"
+                key={row.id}
+                onClick={() =>
+                  setSelected({ ...row, members: selected.members })
+                }
+              >
+                {row.application} · {row.name}
+              </button>
+            ))}
+            <button
+              className="button"
+              disabled={!!busy}
+              onClick={async () => {
+                setBusy(selected.id);
+                try {
+                  const result = await api("/datasources/" + selected.id);
+                  setDetail({
+                    id: selected.id,
+                    pool: result,
+                    time: Date.now(),
+                  });
+                } catch (e) {
+                  notify((e as Error).message, "error");
+                } finally {
+                  setBusy("");
+                }
+              }}
+            >
+              {t("Aktualisieren")} · JDBC
+            </button>
+            {detail && pool === detail.pool ? "JDBC" : pool?.method} ·{" "}
+            {formatDate(
+              detail && pool === detail.pool
+                ? detail.time
+                : selectedRow?.sampledAt,
+            )}
+          </div>
           <div className="pool-detail">
             <PoolUsage pool={pool} error={selectedRow?.poolError} detail />
           </div>
@@ -1183,27 +1262,24 @@ export function DataSourcesView({ history }: { history: Row[] }) {
                 "Belegte und freie Verbindungen sowie die konfigurierte Obergrenze. Die Aufzeichnung beginnt, sobald Jerry den Pool gesehen hat; fehlende Werte erscheinen als Lücken. Der Collector liest vorhandene Poolwerte und öffnet keine Verbindungen.",
               )}
             </p>
-            <div className="two-columns">
-              {[
-                ["active", "Belegt"],
-                ["idle", "Frei"],
-                ["max", "Maximum"],
-              ].map(([key, label]) => (
-                <div key={key}>
-                  <h4>{label}</h4>
-                  <Chart
-                    points={history}
-                    label={`${selected.name} · ${label}`}
-                    height={170}
-                    value={(p) =>
-                      p.poolMetrics?.find(
-                        (item: Row) => item.id === selected.id,
-                      )?.[key]
-                    }
-                  />
-                </div>
-              ))}
-            </div>
+            <Chart
+              points={history}
+              label={t("Belegt")}
+              value={(p) => sample(p)?.active}
+              band={(p) => [sample(p)?.activeMin, sample(p)?.activeMax]}
+              extra={[
+                {
+                  label: t("Frei"),
+                  value: (p) => sample(p)?.idle,
+                  color: "var(--chart-tertiary)",
+                },
+                {
+                  label: t("Maximum"),
+                  value: (p) => sample(p)?.max,
+                  color: "var(--chart-secondary)",
+                },
+              ]}
+            />
           </div>
           <div className="modal-actions">
             {user.permissions.admin && (

@@ -13,6 +13,20 @@ public final class SqlSplitter {
   private SqlSplitter() {}
 
   public static List<String> split(String script, String dialect) {
+    return scan(script, dialect, -1);
+  }
+
+  /** Select the cursor's statement with the same lexical rules as the script runner. */
+  public static String atCursor(String script, String dialect, int cursor) {
+    if (cursor < 0 || cursor > script.length())
+      throw new IllegalArgumentException("Invalid cursor");
+    List<String> result = scan(script, dialect, cursor);
+    if (result.size() != 1)
+      throw new IllegalArgumentException("Bitte genau ein Statement markieren.");
+    return result.get(0);
+  }
+
+  private static List<String> scan(String script, String dialect, int cursor) {
     if (script == null || script.trim().isEmpty())
       throw new IllegalArgumentException("SQL ist leer.");
     boolean oracle = "oracle".equalsIgnoreCase(dialect);
@@ -31,7 +45,12 @@ public final class SqlSplitter {
     boolean backslashQuote = false;
     for (int i = 0; i < script.length(); ) {
       char c = script.charAt(i), n = i + 1 < script.length() ? script.charAt(i + 1) : 0;
-      if (lineStart && quote == 0 && dollar == null && commentDepth == 0 && !lineComment) {
+      if (lineStart
+          && oracleClose == 0
+          && quote == 0
+          && dollar == null
+          && commentDepth == 0
+          && !lineComment) {
         int end = script.indexOf('\n', i);
         if (end < 0) end = script.length();
         String line = script.substring(i, end).trim();
@@ -46,7 +65,9 @@ public final class SqlSplitter {
           continue;
         }
         if ((sqlserver && line.equalsIgnoreCase("GO")) || (oracle && line.equals("/"))) {
-          add(result, current);
+          if (cursor < 0 || cursor <= end) add(result, current);
+          if (cursor >= 0 && cursor <= end) return result;
+          current.setLength(0);
           plsql = false;
           i = end < script.length() ? end + 1 : end;
           continue;
@@ -173,8 +194,17 @@ public final class SqlSplitter {
                     "(?s)^(CREATE\\s+(OR\\s+ALTER\\s+)?|ALTER\\s+)(PROC(?:EDURE)?|FUNCTION|TRIGGER)\\b.*");
       }
       if (!plsql && script.startsWith(delimiter, i)) {
-        add(result, current);
-        i += delimiter.length();
+        int boundary = i + delimiter.length();
+        // At the first character of an adjacent statement the caret belongs to that statement.
+        boolean endsHere =
+            cursor < boundary
+                || (cursor == boundary
+                    && (boundary == script.length()
+                        || Character.isWhitespace(script.charAt(boundary))));
+        if (endsHere) add(result, current);
+        if (cursor >= 0 && endsHere) return result;
+        current.setLength(0);
+        i = boundary;
         continue;
       }
       current.append(c);

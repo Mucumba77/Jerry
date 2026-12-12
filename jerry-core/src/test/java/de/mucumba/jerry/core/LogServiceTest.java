@@ -136,4 +136,39 @@ class LogServiceTest {
       System.clearProperty("jerry.logs.roots");
     }
   }
+
+  @Test
+  void eventsDoNotInheritThePreviousThread() throws Exception {
+    Files.write(
+        directory.resolve("test.log"),
+        Arrays.asList(
+            "2026-01-01 10:00:00 ERROR [a] a.b.Test failed",
+            "    at method",
+            "2026-01-01 10:01:00 INFO ready"),
+        StandardCharsets.UTF_8);
+    System.setProperty("jerry.logs.roots", directory.toString());
+    System.setProperty("jerry.data.dir", directory.resolve("data").toString());
+    try {
+      Config c = new Config();
+      try (LogService logs = new LogService(c, new Audit(c))) {
+        String id =
+            logs.startSearch(
+                "a",
+                "u",
+                Json.map(
+                    "files",
+                    Arrays.asList(logs.files().get(0).get("id")),
+                    "thread",
+                    "a",
+                    "context",
+                    0));
+        for (int i = 0; i < 100 && !"DONE".equals(logs.searchStatus("a", id).get("state")); i++)
+          Thread.sleep(10);
+        assertEquals(2, ((List<?>) logs.searchStatus("a", id).get("hits")).size());
+      }
+    } finally {
+      System.clearProperty("jerry.logs.roots");
+      System.clearProperty("jerry.data.dir");
+    }
+  }
 }

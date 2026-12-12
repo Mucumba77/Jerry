@@ -1,5 +1,13 @@
-type ChartPoint = { time: number; value: number | null };
+type ChartPoint = {
+  time: number;
+  value: number | null;
+  low?: number;
+  high?: number;
+  resolution?: number;
+  extra?: Array<number | null | undefined>;
+};
 type EpochPoint = ChartPoint & {
+  gap?: boolean;
   processStarted?: number | null;
   uptime?: number | null;
 };
@@ -13,9 +21,10 @@ export function withEpochBreaks(points: EpochPoint[]): ChartPoint[] {
   for (const point of ordered) {
     if (
       previous &&
-      ((point.processStarted != null &&
-        previous.processStarted != null &&
-        point.processStarted !== previous.processStarted) ||
+      (point.gap ||
+        (point.processStarted != null &&
+          previous.processStarted != null &&
+          point.processStarted !== previous.processStarted) ||
         (point.uptime != null &&
           previous.uptime != null &&
           point.uptime < previous.uptime))
@@ -61,7 +70,14 @@ export function chartSegments(
   if (current.length) segments.push(current);
   return segments;
 }
-export function chartCsv(points: ChartPoint[], label: string) {
+export function chartCsv(
+  points: ChartPoint[],
+  label: string,
+  names: string[] = [],
+) {
+  const more =
+    points.some((p) => p.resolution != null || p.low != null) ||
+    names.length > 0;
   const quote = (text: string) => '"' + text.replace(/"/g, '""') + '"';
   const safeLabel = /^[\s]*[=+\-@\t\r]/.test(label) ? "'" + label : label;
   const rows = points
@@ -71,11 +87,24 @@ export function chartCsv(points: ChartPoint[], label: string) {
     )
     .map(
       (point) =>
-        `${quote(new Date(point.time).toISOString())};${point.value != null && Number.isFinite(point.value) ? point.value : ""}`,
+        `${quote(new Date(point.time).toISOString())};${point.value != null && Number.isFinite(point.value) ? point.value : ""}` +
+        (more
+          ? ";" +
+            [point.low, point.high, point.resolution, ...(point.extra || [])]
+              .map((n) => (Number.isFinite(n) ? n : ""))
+              .join(";")
+          : ""),
     );
   return (
     "\ufeff" +
-    [`${quote("Zeitpunkt (UTC)")};${quote(safeLabel)}`, ...rows].join("\r\n") +
+    [
+      `${quote("Zeitpunkt (UTC)")};${quote(safeLabel)}` +
+        (more
+          ? ";" +
+            ["Min", "Max", "Resolution (ms)", ...names].map(quote).join(";")
+          : ""),
+      ...rows,
+    ].join("\r\n") +
     "\r\n"
   );
 }

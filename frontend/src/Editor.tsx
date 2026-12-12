@@ -32,90 +32,6 @@ import {
 } from "@codemirror/language";
 import { tags } from "@lezer/highlight";
 
-export function currentStatement(
-  text: string,
-  position: number,
-  dialect: string,
-) {
-  if (
-    dialect === "oracle" ||
-    dialect === "sqlserver" ||
-    /\bDELIMITER\b/i.test(text)
-  )
-    return text;
-  let start = 0,
-    quote = "",
-    dollar = "",
-    block = 0,
-    line = false,
-    escapeQuote = false;
-  for (let i = 0; i < text.length; i++) {
-    const c = text[i],
-      n = text[i + 1];
-    if (line) {
-      if (c === "\n") line = false;
-      continue;
-    }
-    if (block) {
-      if (c === "/" && n === "*") {
-        block++;
-        i++;
-      } else if (c === "*" && n === "/") {
-        block--;
-        i++;
-      }
-      continue;
-    }
-    if (dollar) {
-      if (text.startsWith(dollar, i)) {
-        i += dollar.length - 1;
-        dollar = "";
-      }
-      continue;
-    }
-    if (quote) {
-      if (c === quote) {
-        if (n === quote) i++;
-        else quote = "";
-      } else if (c === "\\" && escapeQuote) i++;
-      continue;
-    }
-    if (c === "-" && n === "-") {
-      line = true;
-      i++;
-      continue;
-    }
-    if (c === "/" && n === "*") {
-      block++;
-      i++;
-      continue;
-    }
-    if (c === "'" || c === '"' || c === "`") {
-      quote = c;
-      escapeQuote =
-        dialect === "mysql" ||
-        dialect === "mariadb" ||
-        (dialect === "postgresql" &&
-          c === "'" &&
-          /[eE]/.test(text[i - 1] || "") &&
-          !/[A-Za-z0-9_]/.test(text[i - 2] || ""));
-      continue;
-    }
-    if (c === "$") {
-      const m = text.slice(i).match(/^\$(?:[A-Za-z_][A-Za-z0-9_]*)?\$/);
-      if (m) {
-        dollar = m[0];
-        i += dollar.length - 1;
-        continue;
-      }
-    }
-    if (c === ";") {
-      if (position <= i + 1) return text.slice(start, i);
-      start = i + 1;
-    }
-  }
-  return text.slice(start);
-}
 export default function Editor({
   value,
   onChange,
@@ -126,7 +42,7 @@ export default function Editor({
 }: {
   value: string;
   onChange: (value: string) => void;
-  onExecute: (sql: string) => void;
+  onExecute: (sql: string, cursor?: number) => void;
   onExecuteAll: () => void;
   dialect?: string;
   catalog: CompletionCatalog;
@@ -187,12 +103,9 @@ export default function Editor({
                 const selected = view.state.selection.main;
                 callbacks.current.onExecute(
                   selected.empty
-                    ? currentStatement(
-                        view.state.doc.toString(),
-                        selected.head,
-                        dialect,
-                      )
+                    ? view.state.doc.toString()
                     : view.state.sliceDoc(selected.from, selected.to),
+                  selected.empty ? selected.head : undefined,
                 );
                 return true;
               },

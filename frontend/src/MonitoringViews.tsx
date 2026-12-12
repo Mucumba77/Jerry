@@ -101,7 +101,8 @@ export function Dashboard({ history }: { history: Row[] }) {
     busy = data.connectorBusyWorkers,
     running = apps.data?.filter((a) => a.running).length ?? 0;
   const usage = heap.max ? (heap.used / heap.max) * 100 : undefined;
-  const warning = (data.alerts?.active?.length || 0) > 0;
+  const stopped = apps.data?.filter((a) => !a.running) || [];
+  const warning = stopped.length > 0 || (data.alerts?.active?.length || 0) > 0;
   return (
     <>
       <PageTitle
@@ -124,9 +125,20 @@ export function Dashboard({ history }: { history: Row[] }) {
         </span>
         <div>
           <strong>
-            {warning
-              ? `${data.alerts.active.length} ${t("Schwellenwertwarnungen aktiv.")}`
-              : t("Jerry hat die Instanz im Blick.")}
+            {stopped.length ? (
+              <>
+                {stopped.map((s) => (
+                  <a key={s.id} href={"#applications?app=" + s.id}>
+                    {s.name || "ROOT"}{" "}
+                  </a>
+                ))}
+                {" · " + t("Gestoppt")}
+              </>
+            ) : warning ? (
+              `${data.alerts.active.length} ${t("Schwellenwertwarnungen aktiv.")}`
+            ) : (
+              t("Jerry hat die Instanz im Blick.")
+            )}
           </strong>
           <p>
             {running} {t("von") + " "}
@@ -140,22 +152,41 @@ export function Dashboard({ history }: { history: Row[] }) {
           <ArrowRight size={16} />
         </button>
       </div>
-      <Panel
-        title={t("Aktuelle Warnungen")}
-        description={t(
-          "Lokale Schwellenwerte für Heap, Connection Pools und HTTP-Fehler. Die Regeln lassen sich unter System & Diagnose konfigurieren.",
-        )}
-        actions={
-          <button className="text-button" onClick={() => route("system")}>
-            {t("Regeln") + " "}
-            <ArrowRight size={14} />
-          </button>
-        }
-      >
-        <div className="panel-padding">
+      {data.alerts?.active?.length ? (
+        <Panel
+          title={t("Aktuelle Warnungen")}
+          description={t(
+            "Lokale Schwellenwerte für Heap, Connection Pools und HTTP-Fehler. Die Regeln lassen sich unter System & Diagnose konfigurieren.",
+          )}
+          actions={
+            <button className="text-button" onClick={() => route("system")}>
+              {t("Regeln") + " "}
+              <ArrowRight size={14} />
+            </button>
+          }
+        >
+          <div className="panel-padding">
+            <AlertList alerts={data.alerts} />
+            {user.permissions.operator &&
+              data.alerts.active.map((a: Row) => (
+                <button
+                  key={a.key}
+                  className="text-button"
+                  onClick={() => route("timeline", { at: a.since })}
+                >
+                  {t("Störungszeitachse")} · {t(a.kind)} {a.source} →
+                </button>
+              ))}
+          </div>
+        </Panel>
+      ) : (
+        <div className="alert-compact">
           <AlertList alerts={data.alerts} />
+          <button className="text-button" onClick={() => route("system")}>
+            {t("Regeln")} →
+          </button>
         </div>
-      </Panel>
+      )}
       <div className="stats-grid">
         <Stat
           label={t("Heap-Speicher")}
@@ -209,7 +240,11 @@ export function Dashboard({ history }: { history: Row[] }) {
         >
           <Chart
             points={history}
-            value={(p) => p.heap?.used}
+            value={(p) => p.aggregation?.heapUsedAverage ?? p.heap?.used}
+            band={(p) => [
+              p.aggregation?.heapUsedMin,
+              p.aggregation?.heapUsedMax,
+            ]}
             format={formatBytes}
             label={t("Heap")}
             exportLabel="Heap (Bytes)"
@@ -229,7 +264,14 @@ export function Dashboard({ history }: { history: Row[] }) {
         >
           <Chart
             points={history}
-            value={(p) => completeTotal(p.connectors, "requestCountRate")}
+            value={(p) =>
+              p.aggregation?.requests ??
+              completeTotal(p.connectors, "requestCountRate")
+            }
+            band={(p) => [
+              p.aggregation?.requestsMin,
+              p.aggregation?.requestsMax,
+            ]}
             color="var(--chart-secondary)"
             label={t("Requests/s")}
             cursor={cursor}
@@ -413,7 +455,11 @@ export function MemoryView({ history }: { history: Row[] }) {
         >
           <Chart
             points={history}
-            value={(p) => p.heap?.used}
+            value={(p) => p.aggregation?.heapUsedAverage ?? p.heap?.used}
+            band={(p) => [
+              p.aggregation?.heapUsedMin,
+              p.aggregation?.heapUsedMax,
+            ]}
             format={formatBytes}
             label={t("Heap")}
             exportLabel="Heap (Bytes)"
@@ -553,7 +599,14 @@ export function ConnectorsView({ history }: { history: Row[] }) {
         description={t(
           "Requests, Upload, Download und Transfervolumen je Connector; Thread-Auslastung mit getrennten Executor-Pools.",
         )}
-        actions={<Refresh onClick={config.refresh} />}
+        actions={
+          <>
+            <span className="muted">{formatDate(data.time)}</span>
+            <button className="button" onClick={config.refresh}>
+              {t("Konfiguration")} · {t("Aktualisieren")}
+            </button>
+          </>
+        }
       />
       <ErrorBox error={config.error} />
       <div className="stats-grid">
@@ -591,6 +644,7 @@ export function ConnectorsView({ history }: { history: Row[] }) {
       >
         <DataTable
           id="connectors"
+          selectedRow={chosen}
           rows={connectors}
           onRow={(row) => setSelected(row.objectName)}
           columns={[
@@ -658,7 +712,23 @@ export function ConnectorsView({ history }: { history: Row[] }) {
               )?.requestCountRate
             }
             label={t("Requests/s")}
-            exportLabel={`${chosen.name} Requests/s`}
+            band={(p) => {
+              const c = p.connectors?.find(
+                (r: Row) => r.objectName === chosen.objectName,
+              );
+              return [c?.requestCountRateMin, c?.requestCountRateMax];
+            }}
+            extra={[
+              {
+                label: t("Fehler/s"),
+                color: "var(--chart-secondary)",
+                value: (p) =>
+                  p.connectors?.find(
+                    (r: Row) => r.objectName === chosen.objectName,
+                  )?.errorCountRate,
+              },
+            ]}
+            exportLabel={chosen.name + " Requests/s"}
           />
         </Panel>
       )}
@@ -714,6 +784,7 @@ export function ConnectorsView({ history }: { history: Row[] }) {
               <Chart
                 points={traffic.rates}
                 value={(p) => p.downloadRate}
+                band={(p) => [p.downloadMin, p.downloadMax]}
                 format={(v) => formatBytes(v) + "/s"}
                 label={t("Download")}
                 exportLabel={`${chosen.name} Download (Bytes/s)`}
@@ -728,6 +799,7 @@ export function ConnectorsView({ history }: { history: Row[] }) {
               <Chart
                 points={traffic.rates}
                 value={(p) => p.uploadRate}
+                band={(p) => [p.uploadMin, p.uploadMax]}
                 format={(v) => formatBytes(v) + "/s"}
                 label={t("Upload")}
                 exportLabel={`${chosen.name} Upload (Bytes/s)`}
@@ -965,8 +1037,11 @@ export function ThreadsView() {
           rows={data.data || []}
           onRow={async (row) => {
             try {
-              const values = await api<Row[]>("/threads?stacks=true");
-              setSelected(values.find((t) => t.id === row.id) || row);
+              const values = await api<Row[]>(
+                "/threads?stacks=true&id=" + row.id,
+              );
+              if (!values.length) notify(t("Thread beendet"), "error");
+              else setSelected(values[0]);
             } catch (error) {
               notify((error as Error).message, "error");
             }

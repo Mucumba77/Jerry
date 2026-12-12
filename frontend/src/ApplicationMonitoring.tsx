@@ -1,7 +1,7 @@
 import { t, tr } from "./i18n";
 import { ReactNode, useEffect, useState } from "react";
 import { Activity, Clock, ShieldCheck } from "lucide-react";
-import { api, formatDate, formatNumber, Row } from "./api";
+import { route, api, formatDate, formatNumber, Row } from "./api";
 import {
   Badge,
   Code,
@@ -110,6 +110,13 @@ export function ApplicationMonitoring({
         Math.max(0, Math.ceil((profile.expiresAt - now) / 1000)),
       )
     : 0;
+  function emptyReason(name: string) {
+    if (collection?.state === "LIMITED" || components?.truncated)
+      return t("Erfassung begrenzt");
+    if (components?.available?.[name] === false)
+      return t("Bibliothek nicht erkannt");
+    return t("Keine initialisierte Komponente erkannt");
+  }
   const columns = (keys: [string, string][]) =>
     keys.map(([key, label]) => ({
       key,
@@ -139,6 +146,30 @@ export function ApplicationMonitoring({
           </Badge>
         }
       >
+        <div className="incident-tools">
+          <button
+            className="button"
+            onClick={() => route("timeline", { app: id })}
+          >
+            {t("Störungszeitachse")} →
+          </button>
+          {user.permissions.admin && profile?.mode !== "BASIC" && (
+            <label className="check">
+              <input
+                type="checkbox"
+                disabled={
+                  busy || (!data.data?.auto && profile?.mode !== "EXTENDED")
+                }
+                checked={!!data.data?.auto}
+                onChange={(e) =>
+                  change({ action: "auto", enabled: e.target.checked })
+                }
+              />
+              {t("Automatische Diagnose bei JVM-, HTTP- oder Poolwarnung")} · 15
+              min {t("Pause")}
+            </label>
+          )}
+        </div>
         <div className="monitor-mode-grid">
           {choices.map(({ mode, title, icon: Icon, text }) => (
             <div
@@ -250,7 +281,10 @@ export function ApplicationMonitoring({
             )}
           </p>
           <p>
-            <a href={`instrumentation/jerry-instrumentation-${user.version}.jar`} download>
+            <a
+              href={`instrumentation/jerry-instrumentation-${user.version}.jar`}
+              download
+            >
               {t("Adapter-JAR herunterladen")}
             </a>
             {/Apache Tomcat\/(10|11)\./.test(user.server?.server || "") && (
@@ -347,6 +381,7 @@ export function ApplicationMonitoring({
                 >
                   <DataTable
                     id="app-spring"
+                    empty={emptyReason("spring")}
                     rows={components.spring || []}
                     columns={columns([
                       ["name", "Kontext"],
@@ -363,6 +398,7 @@ export function ApplicationMonitoring({
                 >
                   <DataTable
                     id="app-quartz"
+                    empty={emptyReason("quartz")}
                     rows={components.quartz || []}
                     columns={columns([
                       ["name", "Scheduler"],
@@ -383,6 +419,7 @@ export function ApplicationMonitoring({
                 >
                   <DataTable
                     id="app-jms"
+                    empty={emptyReason("jms")}
                     rows={components.jms || []}
                     columns={columns([
                       ["name", "Listener"],
@@ -403,6 +440,7 @@ export function ApplicationMonitoring({
                 >
                   <DataTable
                     id="app-executors"
+                    empty={emptyReason("executors")}
                     rows={components.executors || []}
                     columns={columns([
                       ["name", "Executor"],
@@ -422,6 +460,7 @@ export function ApplicationMonitoring({
                 >
                   <DataTable
                     id="app-orm"
+                    empty={emptyReason("orm")}
                     rows={components.orm || []}
                     columns={columns([
                       ["name", "SessionFactory"],
@@ -459,7 +498,7 @@ export function ApplicationMonitoring({
                   </div>
                 </MonitoringSection>
                 <p className="muted">
-                  {components.note}{" "}
+                  {t(components.note)}{" "}
                   {t(
                     "Leere Tabellen bedeuten: keine unterstützte, initialisierte Komponente erkannt. Jerry initialisiert keine Lazy Beans und aktiviert keine Hibernate-Statistik.",
                   )}

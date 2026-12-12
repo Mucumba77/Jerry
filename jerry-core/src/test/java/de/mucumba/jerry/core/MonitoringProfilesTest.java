@@ -126,4 +126,30 @@ class MonitoringProfilesTest {
     assertTrue(((java.util.List<?>) telemetry.snapshot("app").get("details")).isEmpty());
     assertEquals(0, telemetry.diagnostics().get("queued"));
   }
+
+  @Test
+  void failedChildAndExplicitWorkerShareRequestButNextRequestIsIsolated() throws Exception {
+    Config cfg = config();
+    MonitoringProfiles profiles = new MonitoringProfiles(cfg);
+    ApplicationTelemetry telemetry = new ApplicationTelemetry(profiles, cfg);
+    profiles.change("app", "DIAGNOSTIC", 10);
+    telemetry.activate("app");
+    ApplicationTelemetry.Ticket root = telemetry.begin("app", "GET", "entry");
+    Thread worker =
+        new Thread(
+            telemetry.wrap(
+                "app",
+                () -> telemetry.complete(telemetry.beginOperation("app", "SQL", "Query"), 500)));
+    worker.start();
+    worker.join();
+    telemetry.complete(root, 200);
+    ApplicationTelemetry.Ticket next = telemetry.begin("app", "GET", "next");
+    assertNotEquals(root.trace, next.trace);
+    telemetry.complete(next, 500);
+    telemetry.drain();
+    java.util.List<?> rows = (java.util.List<?>) telemetry.snapshot("app").get("details");
+    assertEquals(4, rows.size());
+    for (int i = 0; i < 3; i++)
+      assertEquals(root.trace, ((java.util.Map<?, ?>) rows.get(i)).get("trace"));
+  }
 }

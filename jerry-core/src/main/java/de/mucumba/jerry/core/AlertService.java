@@ -226,11 +226,22 @@ public final class AlertService {
   public synchronized Map<String, Object> snapshot() {
     List<Map<String, Object>> active = new ArrayList<>();
     int pending = 0;
-    for (Entry e : entries.values()) {
+    for (Map.Entry<String, Entry> item : entries.entrySet()) {
+      Entry e = item.getValue();
       if (e.active)
         active.add(
             Json.map(
-                "kind", e.kind, "source", e.source, "value", e.value, "known", e.known, "since",
+                "key",
+                item.getKey(),
+                "kind",
+                e.kind,
+                "source",
+                e.source,
+                "value",
+                e.value,
+                "known",
+                e.known,
+                "since",
                 e.since));
       else if (e.known && e.above >= 0) pending++;
     }

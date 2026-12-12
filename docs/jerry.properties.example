@@ -11,6 +11,8 @@ monitor.disk.mb=256
 
 # Application monitoring: BASIC unless explicitly enabled by an administrator.
 monitor.diagnostic.maxSeconds=900
+# Only used after explicit per-app opt-in in Extended mode. 10–300 seconds.
+monitor.auto.seconds=60
 monitor.diagnostic.maxApplications=2
 monitor.diagnostic.samplePercent=1
 monitor.diagnostic.queue=256
@@ -20,6 +22,13 @@ monitor.application.budgetMs=1000
 # Optional app-scoped JMX ownership rule; copy the exact app ID from its JMX tab.
 # monitor.jmx.APPLICATION_ID.patterns=your.domain:application=your-app,*
 
+# This identifies the Jerry instance in the SQL workspace.
+environment.name=Tomcat
+# Confirm opening a write connection and executing queries on it.
+environment.production=false
+# Personal SQL history contains SQL text including literals. Saved scripts are separate.
+sql.history.enabled=true
+sql.history.days=30
 sql.workers=4
 sql.open.workers=4
 sql.open.timeout.seconds=15

@@ -12,6 +12,15 @@ export function url(path: string, query?: Row) {
   });
   return base.toString();
 }
+export class ApiError extends Error {
+  constructor(
+    public status: number,
+    message: string,
+    public reason?: string,
+  ) {
+    super(message);
+  }
+}
 export async function api<T = any>(
   path: string,
   body?: unknown,
@@ -39,7 +48,11 @@ export async function api<T = any>(
     throw new Error(t("Unerwartete Serverantwort. Bitte neu anmelden."));
   const result = await response.json();
   if (!response.ok)
-    throw new Error(result.error ? t(result.error) : `HTTP ${response.status}`);
+    throw new ApiError(
+      response.status,
+      result.error ? t(result.error) : `HTTP ${response.status}`,
+      result.reason,
+    );
   return result;
 }
 export async function upload(path: string, file: File) {

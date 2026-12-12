@@ -16,6 +16,9 @@ import java.util.concurrent.atomic.LongAdder;
 public final class ApplicationTelemetry {
   public static final class Ticket {
     final String application, operation, category;
+    long span, trace, parent, thread;
+    volatile boolean sampled;
+    Ticket previous;
     final long revision, started = System.nanoTime();
     final MonitoringProfiles.Mode mode;
 
@@ -94,6 +97,8 @@ public final class ApplicationTelemetry {
     }
   }
 
+  private final AtomicLong sequence = new AtomicLong();
+  private final Map<Long, Ticket> active = new ConcurrentHashMap<>();
   private final MonitoringProfiles profiles;
   private final Map<String, State> states = new ConcurrentHashMap<>();
   private final ConcurrentLinkedQueue<Event> queue = new ConcurrentLinkedQueue<>();
@@ -121,12 +126,89 @@ public final class ApplicationTelemetry {
   public Ticket beginOperation(String application, String category, String operation) {
     MonitoringProfiles.Mode mode = profiles.mode(application);
     if (closed || mode == MonitoringProfiles.Mode.BASIC) return null;
-    return new Ticket(
-        application,
-        category,
-        category + " · " + operation.substring(0, Math.min(140, operation.length())),
-        profiles.revision(application),
-        mode);
+    Ticket ticket =
+        new Ticket(
+            application,
+            category,
+            category + " · " + operation.substring(0, Math.min(140, operation.length())),
+            profiles.revision(application),
+            mode);
+    if (mode == MonitoringProfiles.Mode.DIAGNOSTIC) {
+      ticket.thread = Thread.currentThread().getId();
+      Ticket parent = active.get(ticket.thread);
+      ticket.span = sequence.incrementAndGet();
+      if (parent != null && current(parent) && application.equals(parent.application)) {
+        ticket.trace = parent.trace;
+        ticket.parent = parent.span;
+        ticket.sampled = parent.sampled;
+      } else {
+        ticket.trace = ticket.span;
+        ticket.sampled = ThreadLocalRandom.current().nextInt(100) < samplePercent;
+      }
+      if (!"SQL_HOLD".equals(category)) {
+        if (parent != null && current(parent)) ticket.previous = parent;
+        active.put(ticket.thread, ticket);
+      }
+    }
+    return ticket;
+  }
+
+  /** End thread ownership immediately, even when an async response completes later. */
+  public void detach(Ticket ticket) {
+    if (ticket == null || ticket.thread == 0) return;
+    if (ticket.previous == null || !current(ticket.previous)) active.remove(ticket.thread, ticket);
+    else active.replace(ticket.thread, ticket, ticket.previous);
+  }
+  /** Explicit hand-off. A task may outlive a lease and must still run once. */
+  public Runnable wrap(String app, Runnable task) {
+    Ticket parent = active.get(Thread.currentThread().getId());
+    if (parent == null || !app.equals(parent.application) || !current(parent)) return task;
+    return () -> {
+      if (!current(parent)) {
+        task.run();
+        return;
+      }
+      long id = Thread.currentThread().getId();
+      Ticket old = active.put(id, parent);
+      Ticket child = beginOperation(app, "ASYNC", "Task");
+      try {
+        task.run();
+        complete(child, 200);
+      } catch (RuntimeException | Error failure) {
+        complete(child, 500);
+        throw failure;
+      } finally {
+        if (old == null) active.remove(id);
+        else active.put(id, old);
+      }
+    };
+  }
+  /** Keep only thread IDs, lock owner and the top method of live diagnostic scopes. */
+  public List<Map<String, Object>> sampleThreads(String app) {
+    List<Map<String, Object>> rows = new ArrayList<>();
+    java.lang.management.ThreadMXBean threads =
+        java.lang.management.ManagementFactory.getThreadMXBean();
+    for (Map.Entry<Long, Ticket> entry : active.entrySet()) {
+      Ticket ticket = entry.getValue();
+      if (!ticket.application.equals(app) || !current(ticket)) continue;
+      java.lang.management.ThreadInfo info = threads.getThreadInfo(entry.getKey(), 1);
+      if (info == null || active.get(entry.getKey()) != ticket) continue;
+      StackTraceElement[] frames = info.getStackTrace();
+      rows.add(
+          Json.map(
+              "thread",
+              info.getThreadId(),
+              "owner",
+              info.getLockOwnerId(),
+              "state",
+              info.getThreadState().name(),
+              "method",
+              frames.length == 0
+                  ? ""
+                  : frames[0].getClassName() + "." + frames[0].getMethodName()));
+      if (rows.size() >= 16) break;
+    }
+    return rows;
   }
 
   private boolean current(Ticket ticket) {
@@ -136,7 +218,11 @@ public final class ApplicationTelemetry {
   }
 
   public void complete(Ticket ticket, int status) {
+    detach(ticket);
     if (ticket == null || !current(ticket)) return;
+    if (status >= 400)
+      for (Ticket p = ticket; p != null && ticket.trace == p.trace; p = p.previous)
+        p.sampled = true;
     State state = states.get(ticket.application);
     // State creation is a control-plane operation, not an unbounded allocation per request.
     if (state == null || state.revision != ticket.revision) return;
@@ -152,8 +238,8 @@ public final class ApplicationTelemetry {
     long elapsed = System.nanoTime() - ticket.started;
     counts.add(elapsed, status);
     if (!ticket.category.startsWith("QUARTZ")
-        && (ticket.mode != MonitoringProfiles.Mode.DIAGNOSTIC
-            || (status < 400 && ThreadLocalRandom.current().nextInt(100) >= samplePercent))) return;
+        && (ticket.mode != MonitoringProfiles.Mode.DIAGNOSTIC || (status < 400 && !ticket.sampled)))
+      return;
     int count;
     do {
       count = queued.get();
@@ -200,6 +286,12 @@ public final class ApplicationTelemetry {
             Json.map(
                 "time",
                 event.completed,
+                "trace",
+                event.ticket.trace,
+                "span",
+                event.ticket.span,
+                "parent",
+                event.ticket.parent,
                 "operation",
                 event.ticket.operation,
                 "status",
@@ -208,6 +300,7 @@ public final class ApplicationTelemetry {
                 event.elapsed / 1000000.0));
       }
     }
+    active.entrySet().removeIf(entry -> !current(entry.getValue()));
     for (String id : states.keySet()) {
       if (profiles.mode(id) == MonitoringProfiles.Mode.BASIC) states.remove(id);
       else if (profiles.mode(id) != MonitoringProfiles.Mode.DIAGNOSTIC) {
@@ -218,6 +311,16 @@ public final class ApplicationTelemetry {
           }
       }
     }
+  }
+
+  /** Cumulative JDBC wait counters for interval comparisons, without SQL text. */
+  public Map<String, Object> waits(String application) {
+    State state = states.get(application);
+    if (state == null || profiles.mode(application) == MonitoringProfiles.Mode.BASIC) return null;
+    Counts counts = state.operations.get("SQL_WAIT · JDBC");
+    return counts == null
+        ? null
+        : Json.map("since", state.since, "calls", counts.calls.sum(), "nanos", counts.nanos.sum());
   }
 
   public Map<String, Object> snapshot(String application) {
@@ -269,6 +372,7 @@ public final class ApplicationTelemetry {
 
   public void close() {
     closed = true;
+    active.clear();
     queue.clear();
     queued.set(0);
     states.clear();

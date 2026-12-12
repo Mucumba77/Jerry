@@ -167,8 +167,12 @@ public final class LogService implements AutoCloseable {
     return Charset.forName(name);
   }
 
-  private synchronized Path readable(Path source) throws IOException {
+  private Path readable(Path source) throws IOException {
     if (!source.toString().toLowerCase(Locale.ROOT).endsWith(".gz")) return source;
+    return extract(source);
+  }
+
+  private synchronized Path extract(Path source) throws IOException {
     long max = config.number("logs.archive.mb", 256, 1, 2048) * 1024L * 1024;
     String signature =
         Audit.fingerprint(
@@ -471,7 +475,10 @@ public final class LogService implements AutoCloseable {
               break;
             }
             Map<String, Object> parsed = event(text);
-            if (parsed.get("time") != null) eventTime = ((Number) parsed.get("time")).longValue();
+            if (parsed.get("time") != null) {
+              eventTime = ((Number) parsed.get("time")).longValue();
+              eventLevel = eventThread = eventLogger = "";
+            }
             if (parsed.get("level") != null) eventLevel = String.valueOf(parsed.get("level"));
             if (parsed.get("thread") != null) eventThread = String.valueOf(parsed.get("thread"));
             if (parsed.get("logger") != null) eventLogger = String.valueOf(parsed.get("logger"));
