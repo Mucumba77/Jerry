@@ -165,7 +165,7 @@
   "Der Anbieter stellt keine feste Kapazitätsgrenze bereit.": "プロバイダーは固定容量制限を提供しません。",
   "Der Export verwendet das gespeicherte Ergebnis. Die SQL-Abfrage wird dafür nicht erneut ausgeführt.": "エクスポートでは、保存された結果が使用されます。この場合、SQL クエリは再度実行されません。",
   "Der gewählte Zeitraum kann größer sein als der verfügbare Verlauf. Sprünge über Neustarts oder Zähler-Resets werden ausgelassen (": "選択した期間は、利用可能な履歴よりも長い場合があります。再起動またはカウンターリセットによるジャンプは省略されます(",
-  "Der Zeitraum kann oben oder an jeder Grafik geändert werden und gilt gemeinsam für alle Grafiken. Die Auswahl bleibt in diesem Browser gespeichert. Mit den Pfeiltasten lassen sich Messpunkte auswählen; CSV exportiert die angezeigten Messpunkte als Zahlen und Zeitstempel in UTC. Lücken und erkannte Neustarts unterbrechen den Verlauf. Lange Zeiträume verwenden ausgedünnte Historienwerte.": "期間は上部または各グラフィック上で変更でき、すべてのグラフィックに一括して適用されます。選択内容はこのブラウザに保存されたままになります。測定点は矢印キーを使用して選択できます。 CSV は、表示されている測定ポイントを数値と UTC のタイムスタンプとしてエクスポートします。ギャップや再起動が検出されるとプロセスが中断されます。長期間にわたって、間引かれた履歴値が使用されます。",
+  "Wähle oben den Zeitraum für alle Grafiken der Seite. Die Auswahl bleibt in diesem Browser gespeichert. Mit den Pfeiltasten lassen sich Messpunkte auswählen; CSV exportiert die angezeigten Messpunkte als Zahlen und Zeitstempel in UTC. Lücken und erkannte Neustarts unterbrechen den Verlauf. Lange Zeiträume verwenden ausgedünnte Historienwerte.": "ページ上部で、すべてのグラフの表示期間を選択します。選択内容はこのブラウザに保存されたままになります。測定点は矢印キーを使用して選択できます。 CSV は、表示されている測定ポイントを数値と UTC のタイムスタンプとしてエクスポートします。ギャップや再起動が検出されるとプロセスが中断されます。長期間にわたって、間引かれた履歴値が使用されます。",
   "Design umschalten": "テーマの切り替え",
   "Deskriptor": "記述子",
   "Details": "詳細",

@@ -165,7 +165,7 @@
   "Der Anbieter stellt keine feste Kapazitätsgrenze bereit.": "提供商不提供固定的容量限制。",
   "Der Export verwendet das gespeicherte Ergebnis. Die SQL-Abfrage wird dafür nicht erneut ausgeführt.": "导出使用保存的结果。为此不会再次执行 SQL 查询。",
   "Der gewählte Zeitraum kann größer sein als der verfügbare Verlauf. Sprünge über Neustarts oder Zähler-Resets werden ausgelassen (": "所选的时间段可能比可用的历史记录更长。通过重新启动或计数器重置的跳转被省略（",
-  "Der Zeitraum kann oben oder an jeder Grafik geändert werden und gilt gemeinsam für alle Grafiken. Die Auswahl bleibt in diesem Browser gespeichert. Mit den Pfeiltasten lassen sich Messpunkte auswählen; CSV exportiert die angezeigten Messpunkte als Zahlen und Zeitstempel in UTC. Lücken und erkannte Neustarts unterbrechen den Verlauf. Lange Zeiträume verwenden ausgedünnte Historienwerte.": "时间段可以在顶部或每个图形上更改，并共同应用于所有图形。选择仍保存在此浏览器中。可使用方向键选择测量点； CSV 将显示的测量点导出为 UTC 格式的数字和时间戳。间隙和检测到的重新启动会中断该过程。长时间段使用稀疏的历史值。",
+  "Wähle oben den Zeitraum für alle Grafiken der Seite. Die Auswahl bleibt in diesem Browser gespeichert. Mit den Pfeiltasten lassen sich Messpunkte auswählen; CSV exportiert die angezeigten Messpunkte als Zahlen und Zeitstempel in UTC. Lücken und erkannte Neustarts unterbrechen den Verlauf. Lange Zeiträume verwenden ausgedünnte Historienwerte.": "在页面顶部选择所有图表的时间范围。选择仍保存在此浏览器中。可使用方向键选择测量点； CSV 将显示的测量点导出为 UTC 格式的数字和时间戳。间隙和检测到的重新启动会中断该过程。长时间段使用稀疏的历史值。",
   "Design umschalten": "切换主题",
   "Deskriptor": "描述符",
   "Details": "详情",

@@ -607,7 +607,7 @@ function App() {
                     </p>
                     <p>
                       {t(
-                        "Der Zeitraum kann oben oder an jeder Grafik geändert werden und gilt gemeinsam für alle Grafiken. Die Auswahl bleibt in diesem Browser gespeichert. Mit den Pfeiltasten lassen sich Messpunkte auswählen; CSV exportiert die angezeigten Messpunkte als Zahlen und Zeitstempel in UTC. Lücken und erkannte Neustarts unterbrechen den Verlauf. Lange Zeiträume verwenden ausgedünnte Historienwerte.",
+                        "Wähle oben den Zeitraum für alle Grafiken der Seite. Die Auswahl bleibt in diesem Browser gespeichert. Mit den Pfeiltasten lassen sich Messpunkte auswählen; CSV exportiert die angezeigten Messpunkte als Zahlen und Zeitstempel in UTC. Lücken und erkannte Neustarts unterbrechen den Verlauf. Lange Zeiträume verwenden ausgedünnte Historienwerte.",
                       ) + " "}
                     </p>
                     <h3>{t("Berechtigungen")}</h3>
