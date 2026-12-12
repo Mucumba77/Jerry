@@ -55,19 +55,28 @@ The interface offers German, English, French, Spanish, Italian, Russian, Portugu
 
 ## Screenshots
 
-These screenshots show Jerry 2.1.2 in an isolated Tomcat test instance with sample applications and data. The 2.4 interface adds the incident timeline and a shared chart period selector. The [screenshot guide](docs/SCREENSHOTS.md) explains each view and its prerequisites.
+These views show the **Jerry 2.4.0** release running on Tomcat 8.5.100 with sample applications and data. Select an image to open it at full size. The [screenshot guide](docs/SCREENSHOTS.md) explains each example and links to the German views.
 
-| Dashboard and warnings | Deployed applications |
+| Dashboard | Incident timeline |
 | --- | --- |
-| [![Dashboard showing health, warnings, JVM memory and request throughput](docs/screenshots/dashboard.jpg)](docs/screenshots/dashboard.jpg) | [![List of deployed applications and monitoring modes](docs/screenshots/applications.jpg)](docs/screenshots/applications.jpg) |
-| **Per-application monitoring modes** | **Spring, Quartz and JMS components** |
-| [![Basic, extended and time-limited diagnostic monitoring modes](docs/screenshots/application-monitoring.jpg)](docs/screenshots/application-monitoring.jpg) | [![Spring, Quartz and local JMS component metrics](docs/screenshots/application-components.jpg)](docs/screenshots/application-components.jpg) |
-| **Connectors and traffic** | **Data sources and connection pools** |
-| [![Connector request rates, transfer volumes and throughput history](docs/screenshots/connectors.jpg)](docs/screenshots/connectors.jpg) | [![Data sources showing occupied, free and maximum connections](docs/screenshots/datasources.jpg)](docs/screenshots/datasources.jpg) |
+| [![JVM memory, traffic and local alerts on a shared time range](docs/screenshots/dashboard.jpg)](docs/screenshots/dashboard.jpg) | [![Application request rate, latency, GC time and pool usage around an event](docs/screenshots/incident-timeline.jpg)](docs/screenshots/incident-timeline.jpg) |
+| **Deployed applications** | **Data sources and pools** |
+| [![Tomcat contexts, request counts and monitoring modes](docs/screenshots/applications.jpg)](docs/screenshots/applications.jpg) | [![Shared pool grouped by resource with four busy connections out of twelve](docs/screenshots/datasources.jpg)](docs/screenshots/datasources.jpg) |
+| **Monitoring modes** | **Application components** |
+| [![Basic, extended and timed diagnostics with automatic diagnosis turned off](docs/screenshots/application-monitoring.jpg)](docs/screenshots/application-monitoring.jpg) | [![Spring contexts, a Quartz scheduler and a local JMS listener](docs/screenshots/application-components.jpg)](docs/screenshots/application-components.jpg) |
+| **JMS, executors and Hibernate** | **Connector traffic** |
+| [![Listener limits, executor capacity and Hibernate statistics](docs/screenshots/application-jms.jpg)](docs/screenshots/application-jms.jpg) | [![Request throughput and upload and download rates for the test connector](docs/screenshots/connectors.jpg)](docs/screenshots/connectors.jpg) |
 | **SQL workspace** | **Log Explorer** |
-| [![SQL workspace with an example SELECT, transaction controls and results](docs/screenshots/sql-workspace.jpg)](docs/screenshots/sql-workspace.jpg) | [![Log Explorer with example logs and archived files](docs/screenshots/logs.jpg)](docs/screenshots/logs.jpg) |
-| **Sign in** | **JMS clients and Spring executors** |
-| [![Jerry sign-in page with the new logo](docs/screenshots/login.jpg)](docs/screenshots/login.jpg) | [![Local JMS clients and Spring executor metrics](docs/screenshots/application-jms.jpg)](docs/screenshots/application-jms.jpg) |
+| [![Sample SELECT in the SQL editor with six results and CSV export](docs/screenshots/sql-workspace.jpg)](docs/screenshots/sql-workspace.jpg) | [![An example order log with a shipping warning and its recovery](docs/screenshots/logs.jpg)](docs/screenshots/logs.jpg) |
+| **Call chain** | **Upgrade comparison** |
+| [![A local request with JDBC, JMS and HTTP calls filtered by trace ID](docs/screenshots/call-chain.jpg)](docs/screenshots/call-chain.jpg) | [![Tomcat 8.5 inventory compared with sample Tomcat 11 data](docs/screenshots/upgrade-comparison.jpg)](docs/screenshots/upgrade-comparison.jpg) |
+
+<details>
+<summary>Sign-in page and language selector</summary>
+
+[![Jerry sign-in page with the language selector and empty fields](docs/screenshots/login.jpg)](docs/screenshots/login.jpg)
+
+</details>
 
 ## Build from source
 
