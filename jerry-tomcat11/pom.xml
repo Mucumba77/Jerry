@@ -14,7 +14,7 @@
 
   <properties>
     <maven.compiler.release>17</maven.compiler.release>
-    <tomcat11.version>11.0.27</tomcat11.version>
+    <tomcat11.version>11.0.29</tomcat11.version>
     <jerry.root>${project.basedir}/..</jerry.root>
     <jerry.jakarta.sources>${project.build.directory}/generated-sources/jakarta</jerry.jakarta.sources>
     <jerry.jakarta.webapp>${project.build.directory}/generated-webapp</jerry.jakarta.webapp>
